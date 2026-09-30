@@ -5,6 +5,20 @@ keys are checked, and relative paths are resolved. The result is a read-only ``C
 with attribute access (``cfg.spectrum.annulus_kpc``) that also exposes the plain dict
 (``cfg.raw``) for hashing into stage manifests.
 
+Includes. A file may list other YAML files under ``include:`` (one path or a list; each is
+``markhor:<rel>``, absolute, or relative to the including file's directory), typically the
+field file written by ``markhor field build``. Precedence, lowest first::
+
+    defaults.yaml < include[0] < include[1] < ... < the including file
+
+and an included file's own includes come before it. The user-level files are overlaid on
+each other before the merge over the defaults: dicts deep-merge, FREE_FORM sections and
+other lists are replaced, and ``bands`` merge by ``key`` (an entry updates the band of the
+same key field-wise, a new key is appended, ``{key: X, drop: true}`` removes band X). Each
+file's keys are checked on their own, so an error names the file it came from; required
+keys and paths are only checked and resolved on the merged result. ``cfg.raw["include"]``
+lists the resolved include paths in precedence order.
+
 Kept importable under Python 3.7 (the bagpipes environment).
 """
 
@@ -43,6 +57,8 @@ BAND_DEFAULTS = {
 }
 FLUX_METHODS = {"dn_over_exptime", "dn_gain_over_exptime", "as_is"}
 MAG_METHODS = {"zeropoint", "photflam", "header_zp"}
+# `{key: X, drop: true}` in a file's `bands` removes band X defined by the files it includes.
+BAND_DROP = "drop"
 
 # Band keys resolved to paths.
 PATH_FIELDS = ["muse.cube", "segmap.file"]
@@ -157,6 +173,8 @@ def resolve_path(value, data_dir):
 
 
 def _validate_bands(bands, data_dir, errors):
+    """Check and complete the merged bands. Unknown band keys are checked per file
+    (`_check_file`), where the error can name the file."""
     if not isinstance(bands, list) or not bands:
         errors.append("`bands` must be a non-empty list")
         return []
@@ -166,9 +184,6 @@ def _validate_bands(bands, data_dir, errors):
         if not isinstance(band, dict):
             errors.append("bands[{}] is not a mapping".format(i))
             continue
-        unknown = set(band) - BAND_KEYS
-        if unknown:
-            errors.append("bands[{}] has unknown keys {}".format(i, sorted(unknown)))
         b = dict(BAND_DEFAULTS)
         b.update(band)
         for req in ("key", "image", "filter_curve", "flux_method", "mag_method"):
@@ -192,6 +207,135 @@ def _validate_bands(bands, data_dir, errors):
     return out
 
 
+# ---------------------------------------------------------------------------
+# includes: several user-level files overlaid before the merge over the defaults
+# ---------------------------------------------------------------------------
+
+def resolve_include(value, including_file):
+    """Absolute path of an `include` entry: `markhor:<rel>` (the markhor repository),
+    absolute, or relative to the directory of the file that includes it."""
+    value = str(value)
+    if value.startswith("markhor:"):
+        p = MARKHOR_ROOT / value[len("markhor:"):]
+    else:
+        p = Path(os.path.expanduser(value))
+        if not p.is_absolute():
+            p = Path(including_file).parent / p
+    return p.resolve()
+
+
+def _config_files(path, chain=()):
+    """``path`` and every file it includes as (path, data) pairs, lowest precedence first.
+
+    Each include comes before the file that lists it (with its own includes before it), in
+    the listed order. ``chain`` holds the files that include ``path``, top level first; an
+    include that is already on it is a cycle. The `include` key is consumed here.
+    """
+    data = _load_yaml(path)
+    if not isinstance(data, dict):
+        raise ConfigError("{}: expected a mapping of config keys, not a {}".format(
+            path, type(data).__name__))
+    data = dict(data)
+    entries = data.pop("include", None)
+    if entries is None:
+        entries = []
+    elif isinstance(entries, str):
+        entries = [entries]
+    elif not (isinstance(entries, list) and all(isinstance(e, str) for e in entries)):
+        raise ConfigError("{}: `include` must be a path or a list of paths".format(path))
+    chain = tuple(chain) + (path,)
+    files = []
+    for entry in entries:
+        inc = resolve_include(entry, path)
+        if inc in chain:
+            raise ConfigError("include cycle: {}".format(
+                " -> ".join(str(p) for p in chain + (inc,))))
+        if not inc.is_file():
+            raise ConfigError("{}: include '{}' not found ({})".format(path, entry, inc))
+        files += _config_files(inc, chain)
+    files.append((path, data))
+    return files
+
+
+def _check_file(defaults, data, where, errors):
+    """Key checks of one file on its own: unknown keys, exactly as `_merge` reports them,
+    and unknown band keys. ``where`` prefixes each message ('' for the top-level file)."""
+    found = []
+    _merge(defaults, data, "", found)
+    bands = data.get("bands")
+    if "bands" in data and not isinstance(bands, list):
+        found.append("`bands` must be a list")
+    for i, band in enumerate(bands if isinstance(bands, list) else []):
+        if not isinstance(band, dict):
+            continue                    # reported after the merge ("is not a mapping")
+        unknown = set(band) - BAND_KEYS - {BAND_DROP}
+        if unknown:
+            found.append("bands[{}] has unknown keys {}".format(i, sorted(unknown)))
+        extra = sorted(set(band) - {"key", BAND_DROP})
+        if band.get(BAND_DROP) and extra:
+            found.append("bands[{}] drops band '{}' but also sets {}".format(
+                i, band.get("key"), extra))
+    errors.extend(where + e for e in found)
+
+
+def _overlay(base, layer, path, where, errors):
+    """``layer`` over ``base``, both user-level configs: dicts deep-merge, FREE_FORM sections
+    and lists are replaced, and `bands` merge by key (`_overlay_bands`)."""
+    out = copy.deepcopy(base)
+    for key, value in layer.items():
+        dotted = path + "." + key if path else key
+        if dotted == "bands":
+            out[key] = _overlay_bands(base.get(key), value, where, errors)
+        elif dotted in FREE_FORM:
+            out[key] = copy.deepcopy(value)
+        elif isinstance(base.get(key), dict) and isinstance(value, dict):
+            out[key] = _overlay(base[key], value, dotted, where, errors)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def _overlay_bands(base, layer, where, errors):
+    """The `bands` of one file merged into those of the files below it.
+
+    An entry whose key is a band from below updates that band field-wise (it keeps its
+    place); ``{key: X, drop: true}`` removes band X; any other entry is appended. The
+    `drop` flag is consumed. Entries that are not mappings or have no key are appended
+    as they are, for `_validate_bands` to report.
+    """
+    if not isinstance(layer, list):
+        return copy.deepcopy(layer)     # replaced; `_check_file` reports it
+    out = [copy.deepcopy(b) for b in base] if isinstance(base, list) else []
+    below = {}
+    for j, band in enumerate(out):
+        if isinstance(band, dict) and band.get("key") is not None:
+            below.setdefault(band["key"], j)
+    dropped, seen = set(), set()
+    for i, entry in enumerate(layer):
+        if not isinstance(entry, dict):
+            out.append(copy.deepcopy(entry))
+            continue
+        entry = copy.deepcopy(entry)
+        drop = entry.pop(BAND_DROP, False)
+        key = entry.get("key")
+        if key is not None and key in seen:
+            errors.append("{}duplicate band key '{}'".format(where, key))
+            continue
+        seen.add(key)
+        j = below.get(key)
+        if drop:
+            if j is None:
+                errors.append("{}bands[{}] drops band '{}', which no included file defines".format(
+                    where, i, key))
+            else:
+                dropped.add(j)
+        elif j is not None:
+            out[j].update(entry)
+        else:
+            out.append(entry)
+    return [b for j, b in enumerate(out) if j not in dropped]
+
+
 class Config(Section):
     """Validated target configuration."""
 
@@ -203,6 +347,11 @@ class Config(Section):
     @property
     def raw(self):
         return copy.deepcopy(self._data)
+
+    @property
+    def includes(self):
+        """Resolved paths of the included files, lowest precedence first."""
+        return list(self._data.get("include") or [])
 
     def section_hash(self, keys):
         """sha1 of the listed dotted sections, for stage freshness checks."""
@@ -265,12 +414,18 @@ class Config(Section):
 
 
 def load_config(path):
-    """Load and validate a target YAML file."""
+    """Load and validate a target YAML file and the files it includes."""
     path = Path(path).resolve()
     defaults = _load_yaml(DEFAULTS_PATH)
-    user = _load_yaml(path)
+    files = _config_files(path)
     errors = []
-    data = _merge(defaults, user, "", errors)
+    user = {}
+    for source, layer in files:
+        where = "" if source == path else "{}: ".format(source)
+        _check_file(defaults, layer, where, errors)
+        user = _overlay(user, layer, "", where, errors)
+    data = _merge(defaults, user, "", [])     # unknown keys were reported file by file above
+    data["include"] = [str(source) for source, _ in files[:-1]]
 
     for dotted in REQUIRED:
         if _get_dotted(data, dotted) in (None, ""):
@@ -345,11 +500,13 @@ class Settings(Section):
         return [Path(os.path.expanduser(p)).resolve() for p in self._data.get("read_only_roots", [])]
 
     def subprocess_env(self, base=None, python=None):
-        """Environment for stage subprocesses: PYTHONPATH, PYOBS, a headless backend, and
-        the conda env's lib/ first on LD_LIBRARY_PATH.
+        """Environment for stage subprocesses: PYTHONPATH, PYOBS, a headless backend,
+        SOURCE_DATE_EPOCH=0, and the conda env's lib/ first on LD_LIBRARY_PATH.
 
-        The last one matters: without it the system libstdc++ (older than the env's) can be
-        picked up depending on import order, and pymultinest needs libmultinest.so.
+        SOURCE_DATE_EPOCH fixes the CreationDate matplotlib writes into PDFs, so redrawing
+        an unchanged figure gives the same bytes. LD_LIBRARY_PATH matters: without it the
+        system libstdc++ (older than the env's) can be picked up depending on import order,
+        and pymultinest needs libmultinest.so.
         """
         env = dict(os.environ if base is None else base)
         if python:
@@ -367,6 +524,7 @@ class Settings(Section):
         if pyobs.get("root"):
             env["PYOBS"] = str(pyobs["root"])
         env["MPLBACKEND"] = "Agg"
+        env["SOURCE_DATE_EPOCH"] = "0"
         env["MARKHOR_SETTINGS"] = str(self.source)
         return env
 

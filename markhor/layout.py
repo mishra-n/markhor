@@ -71,6 +71,17 @@ PRODUCTS = {
     },
 }
 
+# (stage, product key) pairs that are plots: diagnostic PDFs that no stage reads. They are
+# left out of the downstream stages' inputs (registry.upstream_products), so redrawing a
+# plot does not make everything after it stale. Any PDF product counts, so a new one does
+# too.
+PLOT_KEYS = frozenset(
+    (stage, key)
+    for stage, products in PRODUCTS.items()
+    for key, filename in products.items()
+    if key in ("plot", "masks_plot", "corner", "plot_fit") or filename.endswith(".pdf")
+)
+
 MANIFEST_NAME = "manifest.json"
 LOG_NAME = "stage.log"
 

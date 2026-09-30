@@ -41,6 +41,29 @@ def stage_inputs(stage_name, cfg, settings, layout):
             + [str(p) for p in upstream_products(stage_name, layout)])
 
 
+def manifest_record(stage_name, cfg, settings, layout):
+    """The manifest fields known before the stage runs.
+
+    ``includes`` fingerprints the files the target config includes, for provenance. They
+    do not decide freshness: ``config_hash`` covers what they contribute to the merged
+    config, so a change there that matters to the stage already makes it stale.
+    """
+    spec = get_stage(stage_name)
+    raw = cfg.raw
+    return {
+        "stage": stage_name,
+        "target": cfg.name,
+        "config_file": cfg.source,
+        "includes": [fingerprint(p) for p in cfg.includes],
+        "config_hash": cfg.section_hash(spec.config_keys),
+        "config": {k: _dotted(raw, k) for k in spec.config_keys},
+        "inputs": [fingerprint(p) for p in stage_inputs(stage_name, cfg, settings, layout)],
+        "code_hash": code_hash(stage_code_files(stage_name)),
+        "python": sys.executable,
+        "started": now(),
+    }
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) != 2:
@@ -54,18 +77,7 @@ def main(argv=None):
     layout = Layout(cfg, settings)
     ctx = Context(cfg, settings, layout, stage_name)
 
-    inputs = stage_inputs(stage_name, cfg, settings, layout)
-    record = {
-        "stage": stage_name,
-        "target": cfg.name,
-        "config_file": cfg.source,
-        "config_hash": cfg.section_hash(spec.config_keys),
-        "config": {k: _dotted(cfg.raw, k) for k in spec.config_keys},
-        "inputs": [fingerprint(p) for p in inputs],
-        "code_hash": code_hash(stage_code_files(stage_name)),
-        "python": sys.executable,
-        "started": now(),
-    }
+    record = manifest_record(stage_name, cfg, settings, layout)
     t0 = time.time()
     status = 1
     try:

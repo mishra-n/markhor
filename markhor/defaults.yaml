@@ -53,6 +53,7 @@ segmap:
 #   reddening_key  CUBS_allspec column suffix, A_<key> (G, R, I, Z, H)
 #   a_lambda       explicit Galactic A_lambda in mag; overrides the catalog value
 #   sed            include in the bagpipes fit
+#   drop           true: remove the band of this key defined by an included file (consumed by the loader)
 bands: []
 
 reddening:
