@@ -8,9 +8,15 @@ Reads only stage products and the target config:
     linefit/chain.npz              line model (via markhor.linefit.model.evaluate)
     environment/environment.npz    environment map
     sfr/sfr.json                   main-sequence panel
+    ism/ism.json                   optional: metallicity / class text box on the SFMS panel
+                                   (figure.ism_annotation); the figure is drawn without it
+                                   when the ism stage has not run
 
-and draws them with markhor.plots.summary (usetex, PDF).
+and draws them with markhor.plots.summary (usetex, PDF). The line panels are chosen by
+figure.line_priority unless figure.line_panels lists them (lines_panel.panel_lines).
 """
+
+import json
 
 import astropy.units as u
 from astropy.coordinates import SkyCoord
@@ -46,7 +52,9 @@ def run(ctx):
     # --- emission lines -------------------------------------------------------
     wave, flux, err = lines_panel.load_spectrum(ctx.require("spectrum", "spectrum"))
     chain = lines_panel.load_chain(ctx.require("linefit", "chain"))
-    names = lines_panel.panel_lines(chain, cfg.figure.line_panels)
+    priority = cfg.figure.get("line_priority")
+    names = lines_panel.panel_lines(chain, cfg.figure.line_panels,
+                                    priority=list(priority) if priority else None)
     not_fitted = [n for n in names if n not in lines_panel.chain_lines(chain)]
     if not_fitted:
         log.warning("figure.line_panels lists %s, which the line fit does not model", not_fitted)
@@ -58,11 +66,13 @@ def run(ctx):
     # --- environment + SFMS ---------------------------------------------------
     env = environment.load_environment(ctx.require("environment", "data"))
     sfr = ctx.read_json("sfr", "summary")
+    ism = _read_ism(ctx) if cfg.figure.get("ism_annotation", True) else None
 
+    options = summary.figure_options(cfg)
     data = summary.SummaryData(
         stamps=stamps, ref_wcs=ref_wcs, center=center, z=cfg.z, cosmo=ctx.cosmo,
         sed_panel=sed_panel, filter_curves=curves, line_panels=panels, environment=env,
-        sfr=sfr, options=summary.figure_options(cfg))
+        sfr=sfr, options=options, ism=ism)
     out = ctx.product("summary")
     summary.render_summary(data, out)
     log.info("wrote %s", out)
@@ -80,4 +90,20 @@ def run(ctx):
         "line_medium": medium,
         "line_ylim": [float(v) for v in lines_panel.auto_ylim(panels)] if panels else None,
         "n_neighbours_in_view": int(sum(in_view)),
+        "sfms_logm_range": [float(v) for v in summary.sfms_range(data)],
+        "ism_annotation": bool(ism and options["ism_annotation"]),
     }
+
+
+def _read_ism(ctx):
+    """ism/ism.json, or None when the ism stage has not run (or wrote something unreadable)."""
+    p = ctx.optional("ism", "summary")
+    if p is None:
+        ctx.log.info("no ism/ism.json: the SFMS panel is drawn without the ISM annotation")
+        return None
+    try:
+        with open(str(p)) as fh:
+            return json.load(fh)
+    except (IOError, OSError, ValueError) as exc:
+        ctx.log.warning("could not read %s (%s); no ISM annotation", p, exc)
+        return None

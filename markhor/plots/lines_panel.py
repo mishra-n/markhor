@@ -9,7 +9,8 @@ the fit's parameterisation.
 
 import numpy as np
 
-from markhor.lines import LINES, kind_of, observed_wavelength, rest_wavelength
+from markhor.lines import (FIXED_DOUBLETS, FREE_DOUBLETS, LINES, kind_of, observed_wavelength,
+                           rest_wavelength)
 from markhor.plots.style import interior_ticks, tex_escape
 from markhor.plots.sed import FLAMBDA_LABEL, LAMBDA_LABEL
 
@@ -36,6 +37,17 @@ LINE_LABELS = {
     "SII_6718": r"$[ \rm{S II} ] \, \lambda6718$",
     "SII_6732": r"$[ \rm{S II} ] \, \lambda6732$",
 }
+
+# Doublets close enough to share one panel window: only the first member gets a panel,
+# centred between the members and labelled as the doublet when both are fitted.
+SHARED_PANELS = [("OII_3727", "OII_3729")]
+DOUBLET_LABELS = {("OII_3727", "OII_3729"): r"$[ \rm{O II} ] \, \lambda\lambda3727,3729$"}
+
+# Doublet partners (fixed or free ratio): the priority pass takes one line per doublet.
+DOUBLET_PARTNER = {}
+for _a, _b, _ in list(FIXED_DOUBLETS) + list(FREE_DOUBLETS):
+    DOUBLET_PARTNER[_a] = _b
+    DOUBLET_PARTNER[_b] = _a
 
 N_BAND_SAMPLES = 200     # posterior draws behind the 69% band (plot_emission_line_panels.py:84)
 BAND_SEED = 0            # fixes that subsample, so reruns and figures agree (ibid. :85)
@@ -80,12 +92,68 @@ def chain_lines(chain):
     return [str(x) for x in np.atleast_1d(chain["lines"])]
 
 
-def panel_lines(chain, requested=None, max_panels=5):
-    """Lines to draw: ``requested`` (figure.line_panels) as given, else up to
-    ``max_panels`` of the chain's lines, bluest first."""
+def _shared_group(name):
+    for group in SHARED_PANELS:
+        if name in group:
+            return group
+    return None
+
+
+def panel_lines(chain, requested=None, max_panels=5, priority=None):
+    """Lines to draw, in wavelength order.
+
+    ``requested`` (figure.line_panels) is used as given. Otherwise up to ``max_panels`` of
+    the chain's lines:
+      1. ``priority`` (figure.line_priority) in its order, one line per doublet: a line
+         whose doublet partner is already picked is passed over;
+      2. the remaining slots filled bluest-first from the other fitted lines.
+    A doublet that shares one panel window (SHARED_PANELS, [OII] 3727/3729) gets a single
+    panel, under its first fitted member. Without ``priority`` the lines are simply the
+    bluest ``max_panels`` (the pre-markhor choice).
+    """
     if requested:
         return [str(x) for x in requested]
-    return sorted(chain_lines(chain), key=rest_wavelength)[:max_panels]
+    fitted = chain_lines(chain)
+    candidates = []
+    for name in fitted:
+        group = _shared_group(name)
+        if group is not None:
+            name = next(x for x in group if x in fitted)       # the group's representative
+        if name not in candidates:
+            candidates.append(name)
+    picked = []
+    for name in (priority or []):
+        if len(picked) >= max_panels:
+            break
+        group = _shared_group(name)
+        if group is not None and name not in candidates:
+            name = next((x for x in group if x in candidates), name)
+        if name in candidates and name not in picked and DOUBLET_PARTNER.get(name) not in picked:
+            picked.append(name)
+    for name in sorted(candidates, key=rest_wavelength):
+        if len(picked) >= max_panels:
+            break
+        if name not in picked:
+            picked.append(name)
+    return sorted(picked, key=rest_wavelength)
+
+
+def panel_members(name, fitted):
+    """The fitted lines a panel for ``name`` shows (its shared-window doublet, if any)."""
+    group = _shared_group(name)
+    if group is None:
+        return [name]
+    members = [x for x in group if x in fitted]
+    return members if name in members else [name]
+
+
+def panel_label(name, fitted):
+    """TeX label of the panel for ``name``: the doublet label when the panel shows both
+    members of a shared-window doublet (so [OII] reads lambda-lambda 3727,3729)."""
+    members = panel_members(name, fitted)
+    if len(members) > 1:
+        return DOUBLET_LABELS.get(tuple(members), line_label(name))
+    return line_label(name)
 
 
 def _default_evaluate():
@@ -104,8 +172,9 @@ def compute_emission_line_panel_data(wave, flux, err, chain, lines, *, half_widt
 
     Returns one dict of plain arrays per line, in ``lines`` order. Windows are centred
     on the line at the posterior-median redshift z + dz, placed in the chain's medium
-    (``medium`` overrides). The band is the 15.5-84.5 percentile range of the model over
-    ``n_samples`` posterior draws picked with ``seed``.
+    (``medium`` overrides); a shared-window doublet with both members fitted ([OII]) is
+    centred between them and labelled as the doublet. The band is the 15.5-84.5
+    percentile range of the model over ``n_samples`` posterior draws picked with ``seed``.
     """
     evaluate = evaluate or _default_evaluate()
     samples = np.asarray(chain["samples"], dtype=float)
@@ -120,9 +189,11 @@ def compute_emission_line_panel_data(wave, flux, err, chain, lines, *, half_widt
     idx = rng.choice(len(samples), size=min(n_samples, len(samples)), replace=False)
     subset = samples[idx]
 
+    fitted = chain_lines(chain)
     panels = []
     for name in lines:
-        center = float(observed_wavelength(name, z_eff, medium))
+        members = panel_members(name, fitted)
+        center = float(np.mean([observed_wavelength(m, z_eff, medium) for m in members]))
         win = (wave >= center - half_width) & (wave <= center + half_width)
         wave_smooth = np.linspace(center - half_width, center + half_width, n_grid)
 
@@ -131,7 +202,7 @@ def compute_emission_line_panel_data(wave, flux, err, chain, lines, *, half_widt
         best_fit = np.asarray(evaluate(chain, wave_smooth, theta_median)[0], dtype=float)
         panels.append({
             "name": name,
-            "label": line_label(name),
+            "label": panel_label(name, fitted),
             "center": center,
             "half_width": float(half_width),
             "wave_win": wave[win],

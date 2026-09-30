@@ -21,7 +21,7 @@ from markhor.plots.cutouts import draw_multiband_cutouts
 from markhor.plots.environment import draw_environment_panel, draw_environment_size_key
 from markhor.plots.lines_panel import draw_emission_line_panels
 from markhor.plots.sed import draw_filter_panel, draw_sed_panel
-from markhor.plots.sfms import draw_sfms_panel
+from markhor.plots.sfms import auto_logm_range, draw_ism_annotation, draw_sfms_panel
 from markhor.plots.style import FIG_H, FIG_W, FINAL_H, FINAL_W, apj_style, area, pt
 
 # --- layout ----------------------------------------------------------------
@@ -70,6 +70,7 @@ R_CUT = 1.06 / 2.98    # 0.356  cutout stamp       (24x4.5, titles 27)
 # block is in step with the SED block above it. Marker and line scales keep their own.
 
 LINE_ANNOT_FS = 7.5    # in-panel line labels, sized to fit a ~0.70 in cell
+ISM_ANNOT_FS = 6.5     # the ism text box on the SFMS panel (final printed points; legend 7.6)
 
 
 def _fr_x(inches):
@@ -138,10 +139,11 @@ class SummaryData(object):
     environment     environment/environment.npz as a dict
     sfr             sfr/sfr.json as a dict
     options         figure_options(cfg)
+    ism             ism/ism.json as a dict, or None (no ISM annotation)
     """
 
     def __init__(self, stamps, ref_wcs, center, z, cosmo, sed_panel, filter_curves,
-                 line_panels, environment, sfr, options):
+                 line_panels, environment, sfr, options, ism=None):
         self.stamps = stamps
         self.ref_wcs = ref_wcs
         self.center = center
@@ -153,6 +155,7 @@ class SummaryData(object):
         self.environment = environment
         self.sfr = sfr
         self.options = options
+        self.ism = ism
 
 
 def figure_options(cfg):
@@ -166,9 +169,15 @@ def figure_options(cfg):
         "env_ticks_kpc": list(f.env_ticks_kpc) if f.env_ticks_kpc else None,
         "sed_xlim": tuple(float(x) for x in f.sed_xlim),
         "sfms_logm_range": tuple(float(x) for x in f.sfms_logm_range),
+        "ism_annotation": bool(f.get("ism_annotation", True)),
         "env_half_width_kpc": float(cfg.environment.panel_half_width_kpc),
         "env_dv_kms": float(cfg.environment.colorbar_dv_kms),
     }
+
+
+def sfms_range(data):
+    """The SFMS mass range: figure.sfms_logm_range widened to cover the target."""
+    return auto_logm_range(data.options["sfms_logm_range"], (data.sfr or {}).get("logmstar"))
 
 
 # --- panels ----------------------------------------------------------------
@@ -229,9 +238,12 @@ def add_emission_lines(fig, gs_line, data):
 
 def add_sfms(fig, gs_sfms, data):
     ax = fig.add_subplot(gs_sfms[0, 0])
-    draw_sfms_panel(ax, data.sfr, data.z, logm_range=data.options["sfms_logm_range"],
+    draw_sfms_panel(ax, data.sfr, data.z, logm_range=sfms_range(data),
                     label_fs=pt(30 * R_SED), tick_fs=pt(30 * R_SED),
-                    legend_fs=pt(26 * R_SED), ms=pt(5 * R_SFMS), lw_scale=pt(R_SFMS))
+                    legend_fs=pt(26 * R_SED), ms=pt(5 * R_SFMS), lw_scale=pt(R_SFMS),
+                    auto_range=False)
+    if data.options.get("ism_annotation", True) and data.ism:
+        draw_ism_annotation(ax, data.ism, fontsize=pt(ISM_ANNOT_FS))
     return ax
 
 

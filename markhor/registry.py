@@ -63,7 +63,7 @@ STAGES = OrderedDict((s.name, s) for s in [
     Stage("ism", "fitting", ["calib_lines", "sfr", "sed_products"],
           ["target.z", "ism", "muse.wave_medium"],
           "gas-phase metallicity and ionization class from the calibrated lines",
-          ["ism.py", "sfr.py", "lines.py"]),
+          ["ism.py", "sfr.py", "lines.py", "stages/sfr.py", "linefit/model.py"]),
     Stage("environment", "fitting", ["sed_products"],
           ["target", "environment", "cosmology"],
           "neighbours within dv and radius, masses, virial radii", ["catalog.py"]),

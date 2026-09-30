@@ -2,7 +2,12 @@
 
 Port of the pre-markhor SFR_relation.py: draw_sfms_panel. The galaxy's stellar mass and
 its SED and line SFRs are the sfr.json percentiles instead of literals, and the main
-sequence is the relation sfr.json records.
+sequence is the relation sfr.json records. The mass axis widens to the target's
+p16 - 0.3 ... p84 + 0.3 when that is outside the configured range (auto_logm_range).
+
+draw_ism_annotation adds the ism stage's metallicity and classes (ism/ism.json) as a
+text box in the upper-left corner, raising the top of the y axis so that the box stays
+clear of the data.
 """
 
 import numpy as np
@@ -56,13 +61,33 @@ def _point(pct):
     return mid, np.array([[max(lo, 0.0)], [max(hi, 0.0)]])
 
 
+LOGM_PAD = 0.3     # dex kept around the target's mass p16..p84 when the range is widened
+
+
+def auto_logm_range(logm_range, logmstar, pad=LOGM_PAD):
+    """``logm_range`` widened to (p16 - pad, p84 + pad) of the target's log M* percentiles
+    where those fall outside it (p50 stands in for a missing p16/p84)."""
+    lo, hi = float(logm_range[0]), float(logm_range[1])
+    p = logmstar or {}
+    low = p.get("p16") if p.get("p16") is not None else p.get("p50")
+    high = p.get("p84") if p.get("p84") is not None else p.get("p50")
+    if low is not None and np.isfinite(low):
+        lo = min(lo, float(low) - pad)
+    if high is not None and np.isfinite(high):
+        hi = max(hi, float(high) + pad)
+    return lo, hi
+
+
 def draw_sfms_panel(ax, sfr, z, *, logm_range=(7.0, 9.5), label_fs=13, tick_fs=None,
-                    legend_fs=9, ms=5, lw_scale=1.0, n_grid=500):
+                    legend_fs=9, ms=5, lw_scale=1.0, n_grid=500, auto_range=True):
     """Draw the galaxy's SED and line SFRs against the main sequence on ``ax``.
 
     ``sfr`` is the sfr.json dict and ``z`` the target redshift. The defaults reproduce
-    the standalone figure; the combined figure passes its own, smaller sizes.
+    the standalone figure; the combined figure passes its own, smaller sizes. With
+    ``auto_range`` the mass axis covers the target (auto_logm_range).
     """
+    if auto_range:
+        logm_range = auto_logm_range(logm_range, sfr.get("logmstar"))
     logm_grid = np.linspace(float(logm_range[0]), float(logm_range[1]), int(n_grid))
     msd = sfr["main_sequence"]
     sfr_ms, sigma = main_sequence_curve(logm_grid, z, msd)
@@ -104,3 +129,76 @@ def draw_sfms_panel(ax, sfr, z, *, logm_range=(7.0, 9.5), label_fs=13, tick_fs=N
     ax.set_ylabel(r"$\log\,(\mathrm{SFR}\,/\,M_\odot\,\mathrm{yr}^{-1})$", fontsize=label_fs)
     ax.minorticks_on()
     interior_ticks(ax, labelsize=tick_fs)
+
+
+# ---------------------------------------------------------------------------
+# ISM annotation (ism/ism.json)
+# ---------------------------------------------------------------------------
+
+DIAGRAM_LABELS = {"nii_bpt": "[NII]-BPT", "sii_bpt": "[SII]-BPT", "oi_bpt": "[OI]-BPT",
+                  "mex": "MEx", "blue": "Blue"}
+OH_LABEL = r"$12+\log(\mathrm{O/H})$"
+
+
+def ism_annotation_lines(ism, per_line=2):
+    """Text lines for the ism.json summary: the metallicity, then the available classes
+    (``per_line`` per line), e.g.
+
+        12+log(O/H) = 8.12 +0.10/-0.12 (R3, N2, S2)
+        [NII]-BPT: SF 0.98 . MEx: SF 0.91
+
+    A bimodal metallicity lists its two heaviest branches with their weights. Indices that
+    entered as limits and classes decided through a limit are marked "lim.".
+    """
+    ism = ism or {}
+    out = []
+    met = ism.get("metallicity") or {}
+    p = met.get("oh12")
+    if met.get("available") and p:
+        limits = set(met.get("limits_used") or [])
+        used = ", ".join(tex_escape(x) + (" lim." if x in limits else "")
+                         for x in met.get("indices_used") or [])
+        branches = sorted(met.get("branches") or [], key=lambda b: -b["weight"])
+        if met.get("bimodal") and len(branches) > 1:
+            out.append("{} ({}, bimodal):".format(OH_LABEL, used))
+            out.append(" or ".join("${:.2f}$ (w $= {:.2f}$)".format(b["oh12"], b["weight"])
+                                   for b in sorted(branches[:2], key=lambda b: b["oh12"])))
+        else:
+            out.append(r"$12+\log(\mathrm{{O/H}}) = {:.2f}^{{+{:.2f}}}_{{-{:.2f}}}$ ({})".format(
+                p["p50"], p["p84"] - p["p50"], p["p50"] - p["p16"], used))
+    classes = []
+    for name, rec in (ism.get("classification") or {}).items():
+        if not rec.get("available") or rec.get("class") is None:
+            continue
+        text = "{}: {} ${:.2f}$".format(tex_escape(DIAGRAM_LABELS.get(name, name)),
+                                        tex_escape(rec["class"]), float(rec["fraction"]))
+        if "limit" in (rec.get("flags") or []):
+            text += " (lim.)"
+        classes.append(text)
+    for i in range(0, len(classes), per_line):
+        out.append(r" $\cdot$ ".join(classes[i:i + per_line]))
+    return out
+
+
+def draw_ism_annotation(ax, ism, *, fontsize=None, make_room=True, pad_frac=0.02):
+    """Write ism_annotation_lines(ism) in the upper-left corner of ``ax``.
+
+    With ``make_room`` the top of the y axis is raised so that the data (as autoscaled so
+    far) end below the box. Call it after everything else is drawn. Returns the Text, or
+    None when there is nothing to show.
+    """
+    import matplotlib as mpl
+
+    lines = ism_annotation_lines(ism)
+    if not lines:
+        return None
+    fs = float(fontsize if fontsize is not None else mpl.rcParams["font.size"])
+    if make_room:
+        fig = ax.figure
+        height_pt = ax.get_position().height * fig.get_figheight() * 72.0
+        box = (1.25 * len(lines) + 0.7) * fs / height_pt + pad_frac
+        lo, hi = ax.get_ylim()
+        ax.set_ylim(lo, lo + (hi - lo) / max(1.0 - box, 0.5))
+    return ax.text(0.03, 0.97, "\n".join(lines), transform=ax.transAxes, ha="left", va="top",
+                   fontsize=fs, zorder=6, linespacing=1.3,
+                   bbox=dict(boxstyle="round,pad=0.3", fc="white", ec="0.8", alpha=0.85))

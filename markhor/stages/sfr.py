@@ -23,6 +23,18 @@ normal through the sed_summary.json percentiles.
 
 cfg.sfr.extra_scatter_dex is added in quadrature to both sides of the line SFR and of its
 main-sequence offset.
+
+sfr_draws.npz keeps the per-draw arrays behind sfr.json, row by row with
+calib_lines/line_posteriors.npz (the ism stage dust-corrects with them):
+    av_gas      (n,) A_V of the gas (0 for dust none; nan where a decrement is invalid)
+    a_line      (n,) attenuation of the recipe line [mag]
+    logsfr      (n,) log SFR of the recipe line, dust-corrected, without extra_scatter_dex
+    logmstar    (n,) log M* per draw (the sfr.json pairing; the p50 if there is none)
+    logsfr_ms   (n,) main-sequence log SFR at that mass;  delta_ms = logsfr - logsfr_ms
+    calib_index, chain_index  (n,) copied from line_posteriors.npz (-1 if absent there)
+    method, recipe, line      the dust method used, recipe (lower case) and recipe line
+    extra_scatter_dex, n_draws
+Writing it draws no random numbers, so sfr.json does not depend on it.
 """
 
 import numpy as np
@@ -235,6 +247,16 @@ def run(ctx):
         "sed_pairing": sed.pairing,
     }
     ctx.write_json("summary", out)
+    missing = np.full(n, -1, dtype=np.int64)
+    np.savez(str(ctx.product("draws")),
+             av_gas=np.asarray(av, dtype=float), a_line=np.asarray(a_line, dtype=float),
+             logsfr=np.asarray(logsfr, dtype=float),
+             logmstar=np.asarray(logm_draws, dtype=float),
+             logsfr_ms=np.asarray(ms_draws, dtype=float), delta_ms=np.asarray(delta, dtype=float),
+             calib_index=np.asarray(post.get("calib_index", missing)),
+             chain_index=np.asarray(post.get("chain_index", missing)),
+             method=np.array(dust["method"]), recipe=np.array(line.lower()), line=np.array(line),
+             extra_scatter_dex=np.float64(extra), n_draws=np.int64(n))
 
     ctx.log.info("recipe %s, dust %s (requested %s), A_V,gas %s", line, dust["method"],
                  dust["requested"], _fmt(dust["av_gas"]))
