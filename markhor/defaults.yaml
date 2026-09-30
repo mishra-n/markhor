@@ -7,6 +7,11 @@
 # Relative paths in a target file resolve against `paths.data_dir`; a path written as
 # `markhor:<rel>` resolves against the markhor repository (e.g. `markhor:filters/...`).
 
+# Other YAML files merged under this one, in order (defaults < include[0] < ... < this file).
+# Paths: absolute, markhor:<rel>, or relative to the including file. Typically a field file
+# written by `markhor field build`: include: markhor:fields/<FIELD>.yaml
+include: []
+
 target:
   name: null              # required. Output directory name and bagpipes object ID.
   field: null             # CUBS_allspec FIELD (e.g. J2135-5316). null: field of the nearest catalog source.
@@ -27,6 +32,9 @@ muse:
   wave_medium: air        # air | vacuum -- the cube's wavelength convention
   notch: null             # [lo, hi] observed Angstrom blanked by the AO notch filter; null if none
   lsf: muse_udf           # line-spread function: Bacon+17 UDF FWHM(lambda) polynomial
+  # stat: spaxels need finite DATA and STAT > 0 (most planes) to enter the galaxy segment,
+  # the background annulus or the white light; none: legacy behaviour (every spaxel).
+  valid_spaxels: stat
 
 segmap:
   file: null              # required. SExtractor segmentation map (the photometric footprint).
@@ -102,7 +110,7 @@ lines:
   fit: auto               # auto | [line names]
   exclude: []             # removed from the auto list
   candidates: [OII_3727, OII_3729, NeIII_3869, Hdelta, Hgamma, Hbeta, OIII_4960, OIII_5008,
-               NII_6549, Halpha, NII_6585, SII_6718, SII_6732]
+               OI_6302, NII_6549, Halpha, NII_6585, SII_6718, SII_6732]
   edge_margin: 20.0       # Angstrom a line centre must sit inside the valid spectrum
   notch_margin: 10.0      # Angstrom around the AO notch
   sky_lines: [5577.34, 6300.30, 6367.67, 6484.0, 6830.0, 7914.0]   # observed, cube medium
@@ -119,6 +127,7 @@ lines:
     seed: 42
 
 bagpipes:
+  photometry: mag         # mag: fit mag_final | flux: fit signed fluxes (non-detections as flux +- err)
   use_spectrum: true
   wave_range: null        # [lo, hi] observed VACUUM Angstrom of the spectrum that is fitted; null: all valid pixels
   err_scale: 1.15         # multiplies the spectrum errors before fitting
@@ -169,6 +178,21 @@ sfr:
   extra_scatter_dex: 0.0  # added in quadrature to the line SFR uncertainty
   main_sequence: boogaard2018
 
+ism:
+  dust: sfr               # sfr: the per-draw A_V of the sfr stage | none
+  min_snr: 3.0            # lines below this S/N enter the metallicity as upper limits
+  limit_nsigma: 3.0
+  balmer_absorption_ew: 0.0   # rest-frame A of stellar Balmer absorption to add back (not modelled by linefit)
+  metallicity:
+    calibration: curti2020
+    indices: auto         # auto: the independent set {R2, R3, N2, S2} that is available | [names]
+    grid: [7.0, 9.3, 0.005]
+    prior: flat
+    bimodal_min_weight: 0.2
+  pp04: true
+  diagrams: [nii_bpt, sii_bpt, oi_bpt, mex, blue]
+  seed: 7
+
 environment:
   dv_kms: 500.0
   outer_radius_mpc: 4.0
@@ -190,7 +214,10 @@ figure:
   arcsec_bar: 2.0
   scalebar_kpc: 20.0
   env_ticks_kpc: [-750, -500, -250, 0, 250, 500, 750]
-  line_panels: null       # null: up to five fitted lines, bluest first
+  line_panels: null       # null: up to five fitted lines chosen by line_priority, shown bluest first
+  line_priority: [OII_3727, Hbeta, OIII_5008, Halpha, NII_6585, SII_6718, NeIII_3869, Hgamma,
+                  Hdelta, OI_6302]
+  ism_annotation: true    # metallicity / BPT text box on the SFMS panel
   line_panel_half_width: 10.0
   line_band_samples: 200  # posterior draws behind the line-panel model band
   seed: 0                 # fixes that subsample

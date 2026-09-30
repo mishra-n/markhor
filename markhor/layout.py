@@ -55,6 +55,12 @@ PRODUCTS = {
     },
     "sfr": {
         "summary": "sfr.json",
+        "draws": "sfr_draws.npz",
+    },
+    "ism": {
+        "summary": "ism.json",
+        "draws": "ism_draws.npz",
+        "plot": "ism_diagnostics.pdf",
     },
     "environment": {
         "data": "environment.npz",

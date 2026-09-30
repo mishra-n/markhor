@@ -1,10 +1,18 @@
 """Command line: ``python -m markhor {run,status,stages,show,init} ...``."""
 
 import argparse
+import importlib
 import json
 import sys
 
 from markhor.registry import STAGES
+
+# Command groups that live in their own modules. Each module defines
+# add_arguments(parser) and main(args) -> exit code.
+PLUGINS = [
+    ("field", "markhor.fieldbuild", "per-field configs built from the survey data (field build/show)"),
+    ("sample", "markhor.sample", "the hand-maintained sample: list/status/init/run/table/validate"),
+]
 
 
 def main(argv=None):
@@ -38,7 +46,22 @@ def main(argv=None):
     i.add_argument("--field", help="CUBS field name as in CUBS_allspec FIELD")
     i.add_argument("--out", help="output path (default targets/<name>.yaml)")
 
+    for name, module, help_text in PLUGINS:
+        p = sub.add_parser(name, help=help_text)
+        try:
+            mod = importlib.import_module(module)
+        except ImportError as exc:
+            p.set_defaults(_plugin_error="{} is not available: {}".format(module, exc))
+            continue
+        mod.add_arguments(p)
+        p.set_defaults(_plugin_main=mod.main)
+
     args = ap.parse_args(argv)
+    if getattr(args, "_plugin_error", None):
+        print(args._plugin_error, file=sys.stderr)
+        return 2
+    if getattr(args, "_plugin_main", None):
+        return args._plugin_main(args)
     if args.cmd == "run":
         from markhor.runner import run
         return run(args.target, stages=args.stages, force=args.force, from_stage=args.from_stage,
