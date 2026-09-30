@@ -112,6 +112,15 @@ def draw_sfms_panel(ax, sfr, z, *, logm_range=(7.0, 9.5), label_fs=13, tick_fs=N
                         elinewidth=1.05 * lw_scale, capsize=0.6 * ms, capthick=1 * lw_scale,
                         zorder=5, label="Photometric SFR (SED)")
         line = _point(sfr.get("logsfr_line"))
+        lim = sfr.get("logsfr_line_limit")
+        if line is None and lim:
+            line_name = str(sfr.get("line") or "")
+            label = LINE_SFR_LABELS.get(line_name,
+                                        r"{} SFR".format(tex_escape(line_name) or "Line"))
+            ax.errorbar(x, lim["logsfr"], yerr=0.3, uplims=True, xerr=xerr, fmt="v",
+                        markerfacecolor="white", ms=ms, markeredgecolor=CORAL, ecolor=CORAL,
+                        elinewidth=1 * lw_scale, capsize=0.6 * ms, capthick=1 * lw_scale, zorder=5,
+                        label=label + r" ($<{:.0f}\sigma$)".format(lim["nsigma"]))
         if line is not None:
             line_name = str(sfr.get("line") or "")
             label = LINE_SFR_LABELS.get(line_name,
@@ -137,6 +146,8 @@ def _legend_corner(ax, mass, sfr):
     if mass is None:
         return "lower right"
     ys = [p[0] for p in (_point(sfr.get("logsfr_sed")), _point(sfr.get("logsfr_line"))) if p]
+    if sfr.get("logsfr_line_limit"):
+        ys.append(sfr["logsfr_line_limit"]["logsfr"] - 0.3)
     if not ys:
         return "lower right"
     x0, x1 = ax.get_xlim()

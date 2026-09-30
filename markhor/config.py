@@ -460,12 +460,18 @@ def load_config(path):
                 if value not in keys:
                     errors.append("photometry.peg.apply_to lists unknown band '{}'".format(value))
 
+    if data["astrometry"].get("source") not in ("target", "field"):
+        errors.append("astrometry.source must be 'target' or 'field'")
+    if data["astrometry"].get("source") == "field" and not (data.get("target") or {}).get("field"):
+        errors.append("astrometry.source 'field' needs target.field")
     ap = data["segmap"].get("aperture_arcsec")
     if ap is not None:
         if data["segmap"].get("segment_id") is not None:
             errors.append("segmap.aperture_arcsec and segmap.segment_id exclude each other")
         if not isinstance(ap, (int, float)) or isinstance(ap, bool) or not ap > 0:
             errors.append("segmap.aperture_arcsec must be a positive number of arcsec")
+    if data["segmap"].get("aperture_frame") not in ("muse", "reference"):
+        errors.append("segmap.aperture_frame must be 'muse' or 'reference'")
     if data["muse"].get("wave_medium") not in ("air", "vacuum"):
         errors.append("muse.wave_medium must be 'air' or 'vacuum'")
     if data["spectrum"].get("extraction") not in ("segmap", "circle"):

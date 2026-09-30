@@ -115,17 +115,34 @@ def paint_aperture(seg_data, seg_wcs, ra, dec, radius_arcsec):
     return sid
 
 
-def target_segmap(cfg):
+def aperture_centre(cfg, offsets=None):
+    """(ra, dec) of the aperture on the segmentation map's reference frame.
+
+    With ``segmap.aperture_frame: muse`` the target position was measured on the cube, whose WCS
+    places objects at the reference position + the MUSE offset (offsets.json), so the offset is
+    taken off. Without a MUSE offset the position is used as it is (and the caller warns).
+    """
+    ra, dec = float(cfg.target.ra), float(cfg.target.dec)
+    if cfg.segmap.aperture_frame == "muse" and offsets and offsets.get("muse"):
+        dra, ddec = offsets["muse"]
+        ra -= dra / 3600.0 / np.cos(np.radians(dec))
+        dec -= ddec / 3600.0
+    return ra, dec
+
+
+def target_segmap(cfg, offsets=None):
     """(seg_data, seg_wcs, seg_id) of the target.
 
     The SExtractor map and the target's segment; with ``segmap.aperture_arcsec`` the map gets
-    a circle of that radius at the target painted in as a new segment (paint_aperture).
+    a circle of that radius at the target (aperture_centre) painted in as a new segment
+    (paint_aperture). ``offsets`` is load_offsets() of astrometry/offsets.json.
     """
     seg_data, seg_wcs = load_segmap(cfg.segmap.file)
     radius = cfg.segmap.aperture_arcsec
     if radius is None:
         return seg_data, seg_wcs, target_segment_id(cfg, seg_data, seg_wcs)
-    sid = paint_aperture(seg_data, seg_wcs, float(cfg.target.ra), float(cfg.target.dec), float(radius))
+    ra, dec = aperture_centre(cfg, offsets)
+    sid = paint_aperture(seg_data, seg_wcs, ra, dec, float(radius))
     return seg_data, seg_wcs, sid
 
 

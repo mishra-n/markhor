@@ -57,6 +57,67 @@ def overrides(cfg):
     return out
 
 
+def field_hash(cfg):
+    """sha1 of everything the offsets depend on: each band's key, image, HDU and space flag, the
+    MUSE cube and spaxel mode, and every astrometry key but `source`. A target copies a field
+    run's offsets only when the two agree."""
+    import hashlib
+    import json
+    ast = cfg.to_dict().get("astrometry") or {}
+    ast = {k: v for k, v in ast.items() if k != "source"}
+    payload = {"bands": [[b.key, b.image, b.hdu, bool(b.space)] for b in cfg.bands_list],
+               "muse": [cfg.muse.cube, cfg.muse.valid_spaxels], "astrometry": ast}
+    return hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def copy_field_run(ctx):
+    """astrometry.source: field -- the offsets of the field-level run, checked and copied."""
+    import json
+    import shutil
+    from markhor.manifest import fingerprint, same_fingerprint
+    from markhor.registry import field_run_name
+    cfg = ctx.cfg
+    field = cfg.target.field
+    run_dir = ctx.settings.output_root / field_run_name(field) / "astrometry"
+    cmd = "python -m markhor field astrometry {}".format(field)
+    manifest = run_dir / "manifest.json"
+    if not manifest.exists():
+        raise RuntimeError("no field astrometry for {} ({} is missing); run `{}`".format(field, manifest, cmd))
+    with open(str(manifest)) as fh:
+        man = json.load(fh)
+    if man.get("status") != "ok":
+        raise RuntimeError("the field astrometry of {} failed ({}); rerun `{}`".format(field, run_dir, cmd))
+    mine = field_hash(cfg)
+    theirs = (man.get("summary") or {}).get("field_hash")
+    if theirs != mine:
+        raise RuntimeError("the field astrometry of {} used other images, cube or astrometry settings "
+                           "(field hash {} vs this target's {}); rerun `{}`".format(field, theirs, mine, cmd))
+    for fp in man.get("inputs") or []:
+        if not same_fingerprint(fp, fingerprint(fp["path"])):
+            raise RuntimeError("{} changed since the field astrometry of {}; rerun `{}`".format(
+                fp["path"], field, cmd))
+    copied = []
+    for key in ("offsets", "sources", "plot"):
+        src = run_dir / ctx.product(key).name
+        if src.exists():
+            shutil.copyfile(str(src), str(ctx.product(key)))
+            copied.append(src.name)
+        elif ctx.product(key).exists():
+            ctx.product(key).unlink()
+    ctx.log.info("copied %s from the field run %s (measured %s)", ", ".join(copied), run_dir,
+                 man.get("finished"))
+    with open(str(ctx.product("offsets"))) as fh:
+        off = json.load(fh)
+    summary = {"reference": off.get("reference"), "detect_band": off.get("detect_band"),
+               "source": "field", "field_run": str(run_dir), "field_hash": mine,
+               "offsets": {k: [round(v["dra_arcsec"], 4), round(v["ddec_arcsec"], 4), v["n_sources"],
+                               v["source"]] for k, v in (off.get("offsets") or {}).items() if v}}
+    if off.get("muse"):
+        m = off["muse"]
+        summary["muse"] = [round(m["dra_arcsec"], 4), round(m["ddec_arcsec"], 4), m["n_sources"], m["source"]]
+    return summary
+
+
 def _entry(dra, ddec, dra_err, ddec_err, n, source):
     return OrderedDict([("dra_arcsec", dra), ("ddec_arcsec", ddec), ("dra_err", dra_err),
                         ("ddec_err", ddec_err), ("n_sources", int(n)), ("source", source)])
@@ -65,6 +126,8 @@ def _entry(dra, ddec, dra_err, ddec_err, n, source):
 def run(ctx):
     cfg = ctx.cfg
     acfg = cfg.astrometry
+    if acfg.source == "field":
+        return copy_field_run(ctx)
     ref = cfg.astrometry_reference
     det = detect_band(cfg)
     ov = overrides(cfg)
@@ -136,7 +199,7 @@ def run(ctx):
         plot_offsets(ctx.product("plot"), sources, measured, ref, det, ov, info, cfg, ctx.catalog,
                      log=ctx.log)
 
-    summary = {"reference": ref, "detect_band": det,
+    summary = {"reference": ref, "detect_band": det, "source": "target", "field_hash": field_hash(cfg),
                "offsets": {k: [round(v["dra_arcsec"], 4), round(v["ddec_arcsec"], 4),
                                v["n_sources"], v["source"]] for k, v in offsets.items()}}
     if muse is not None:

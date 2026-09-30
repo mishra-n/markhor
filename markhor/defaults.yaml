@@ -44,6 +44,10 @@ segmap:
   # extraction alike. It takes over any other segment's pixels inside it; the rest of the map
   # still masks the background. Excludes segment_id.
   aperture_arcsec: null
+  # The frame of target.ra/dec for the aperture: muse (the position was measured on the cube,
+  # so the MUSE offset of astrometry/offsets.json moves it onto the segmentation map's
+  # reference frame) | reference (already in that frame).
+  aperture_frame: muse
 
 # One entry per image. Keys:
 #   key            unique band id used everywhere (e.g. g, F814W_HST)
@@ -65,6 +69,10 @@ reddening:
   source: catalog         # catalog: A_<reddening_key> of the field in CUBS_allspec | table: a_lambda only
 
 astrometry:
+  # target: measure the offsets in this run. field: copy them from the field-level run
+  # (`markhor field astrometry <FIELD>`, <output_root>/_field_<FIELD>/astrometry/), which must
+  # have used the same images, cube and astrometry settings.
+  source: target
   compute: true
   reference: null         # band key whose WCS defines the frame; offsets are relative to it
   detect_band: null       # band used to detect sources (null: the first space band, else reference)
@@ -184,6 +192,11 @@ sfr:
   recipe: auto            # auto (Halpha if fitted, else Hbeta) | halpha | hbeta
   dust: auto              # auto (Balmer decrement if S/N allows, else SED Av) | balmer | sed | none
   min_snr_decrement: 3.0
+  # The recipe line's S/N below which the line SFR is an upper limit: log SFR of
+  # max(median flux, 0) + limit_nsigma x its 1-sigma width (the draws of a non-detection
+  # scatter around zero, and the log of the positive ones alone would be biased high).
+  min_snr_line: 2.0
+  limit_nsigma: 3.0
   # Balmer lines a decrement may use. Hdelta is left out by default: the line fit does not
   # model stellar Balmer absorption, which biases the weak high-order lines low.
   decrement_lines: [Halpha, Hbeta, Hgamma]

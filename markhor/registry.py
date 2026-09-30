@@ -109,6 +109,19 @@ def downstream_closure(names):
     return [n for n in STAGES if n in out]
 
 
+FIELD_RUN_PREFIX = "_field_"
+
+
+def field_run_name(field):
+    """Target name of a field-level run (<output_root>/_field_<FIELD>/)."""
+    return FIELD_RUN_PREFIX + str(field)
+
+
+def field_offsets_path(field, settings):
+    import os
+    return os.path.join(str(settings.output_root), field_run_name(field), "astrometry", "offsets.json")
+
+
 def external_inputs(name, cfg, settings):
     """Files outside the run directory that a stage reads (for freshness checks)."""
     bands = cfg.bands_list
@@ -117,7 +130,10 @@ def external_inputs(name, cfg, settings):
     catalogs = settings.get("catalogs") or {}
     allspec = catalogs.get("allspec")
     if name == "astrometry":
-        out = images + ([cfg.muse.cube] if cfg.astrometry.include_muse else [])
+        if cfg.astrometry.source == "field":
+            out = [field_offsets_path(cfg.target.field, settings)]
+        else:
+            out = images + ([cfg.muse.cube] if cfg.astrometry.include_muse else [])
     elif name == "photometry":
         out = images + [cfg.segmap.file] + ([allspec] if cfg.reddening.source == "catalog" else [])
     elif name == "spectrum":

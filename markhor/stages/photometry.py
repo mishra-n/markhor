@@ -50,18 +50,24 @@ def run(ctx):
 
     cfg = ctx.cfg
     pcfg = cfg.photometry
-    seg_data, seg_wcs, seg_id = target_segmap(cfg)
+    offsets = {}
+    if pcfg.apply_astrometry or (cfg.segmap.aperture_arcsec is not None and cfg.segmap.aperture_frame == "muse"):
+        offsets = load_offsets(ctx.require("astrometry", "offsets"))
+    seg_data, seg_wcs, seg_id = target_segmap(cfg, offsets)
     ra, dec = float(cfg.target.ra), float(cfg.target.dec)
     if cfg.segmap.aperture_arcsec is not None:
-        ctx.log.info("no SExtractor segment: a %.2f\" circle at the target is segment %d",
-                     float(cfg.segmap.aperture_arcsec), seg_id)
+        from markhor.imaging import aperture_centre
+        ara, adec = aperture_centre(cfg, offsets)
+        ctx.log.info("no SExtractor segment: a %.2f\" circle at (%.6f, %.6f) is segment %d (%s frame%s)",
+                     float(cfg.segmap.aperture_arcsec), ara, adec, seg_id, cfg.segmap.aperture_frame,
+                     ", MUSE offset removed" if (ara, adec) != (ra, dec) else "")
+        if cfg.segmap.aperture_frame == "muse" and "muse" not in offsets:
+            ctx.log.warning("no MUSE offset in astrometry/offsets.json: the aperture sits at the MUSE position")
     size_arcsec = float(pcfg.cutout_kpc) * arcsec_per_kpc(ctx.cosmo, cfg.z)
     ctx.log.info("segment %d of %s; %.0f kpc cutout = %.2f\"", seg_id, cfg.segmap.file,
                  pcfg.cutout_kpc, size_arcsec)
 
-    offsets = {}
     if pcfg.apply_astrometry:
-        offsets = load_offsets(ctx.require("astrometry", "offsets"))
         missing = [k for k in cfg.band_keys if k not in offsets]
         if missing:
             raise RuntimeError("astrometry/offsets.json has no offset for {}".format(missing))
@@ -70,7 +76,7 @@ def run(ctx):
     rows, stamps = [], []
     for band in cfg.bands_list:
         data, header, wcs = load_image(band.image, band.hdu)
-        dra, ddec = offsets.get(band.key, (0.0, 0.0))
+        dra, ddec = offsets.get(band.key, (0.0, 0.0)) if pcfg.apply_astrometry else (0.0, 0.0)
         # The segmentation map lives on the astrometric reference frame, and offsets.json
         # says how far this band's WCS places objects from that frame (band minus
         # reference). corrected_wcs removes it, so this band's pixel -> sky lands in the

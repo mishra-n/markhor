@@ -58,8 +58,11 @@ def run(ctx):
     wcs, offset = _muse_wcs(ctx, info.wcs)
     ra, dec = float(cfg.target.ra), float(cfg.target.dec)
 
+    ap_offsets = None
+    if cfg.segmap.aperture_arcsec is not None and cfg.segmap.aperture_frame == "muse":
+        ap_offsets = {"muse": tuple(offset)} if offset else load_offsets(ctx.require("astrometry", "offsets"))
     try:
-        seg_data, seg_wcs, seg_id = target_segmap(cfg)
+        seg_data, seg_wcs, seg_id = target_segmap(cfg, ap_offsets)
     except ValueError:
         if sp.extraction == "segmap":
             raise

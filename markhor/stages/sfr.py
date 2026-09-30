@@ -203,6 +203,14 @@ def run(ctx):
     logsfr = S.log_sfr(logl, line, scfg.log_c_halpha, a_line)
     logsfr_meas = S.pct(logsfr)
     extra = float(scfg.extra_scatter_dex or 0.0)
+    line_flux = flux[:, lines.index(line)]
+    line_snr = float(S.snr(line_flux))
+    limit = None
+    if not (np.isfinite(line_snr) and line_snr >= float(scfg.min_snr_line)):
+        limit = S.sfr_upper_limit(line_flux, logl, line, scfg.log_c_halpha, a_line, float(scfg.limit_nsigma))
+        limit["line_snr"] = line_snr
+        ctx.log.warning("%s S/N %.2f < %.1f: the line SFR is a %.0f-sigma upper limit, log SFR < %.3f",
+                        line, line_snr, float(scfg.min_snr_line), float(scfg.limit_nsigma), limit["logsfr"])
 
     ms = S.main_sequence_params(scfg.main_sequence)
     logm = summary["logmstar"]
@@ -228,8 +236,10 @@ def run(ctx):
         "loglum_line": S.pct(logl),
         "loglum_line_corr": S.pct(logl + 0.4 * a_line),
         "extra_scatter_dex": extra,
-        "logsfr_line_meas": logsfr_meas,
-        "logsfr_line": S.inflate(logsfr_meas, extra),
+        "line_snr": line_snr,
+        "logsfr_line_meas": None if limit else logsfr_meas,
+        "logsfr_line": None if limit else S.inflate(logsfr_meas, extra),
+        "logsfr_line_limit": limit,
         "logsfr_sed": summary.get("logsfr"),
         "logmstar": logm,
         "main_sequence": {
@@ -240,7 +250,8 @@ def run(ctx):
             "imf_note": "not converted: the line SFR (Kennicutt & Evans 2012) and the bagpipes "
                         "masses assume a Kroupa IMF, ~0.03-0.04 dex above Chabrier",
             "z": cfg.z, "logmstar": logm["p50"], "logsfr_ms": logsfr_ms,
-            "delta_ms": S.inflate(S.pct(delta), extra),
+            "delta_ms": None if limit else S.inflate(S.pct(delta), extra),
+            "delta_ms_limit": (limit["logsfr"] - float(np.nanmedian(ms_draws))) if limit else None,
             "delta_ms_sed": delta_sed,
         },
         "n_draws": int(n),
@@ -267,7 +278,8 @@ def run(ctx):
                  "delta_MS line %s, SED %s", scfg.main_sequence, logm["p50"], cfg.z, logsfr_ms,
                  sigma, _fmt(out["main_sequence"]["delta_ms"]), _fmt(delta_sed))
     return {
-        "line": line, "dust": dust["method"],
+        "line": line, "dust": dust["method"], "line_snr": line_snr,
+        "logsfr_line_limit": limit["logsfr"] if limit else None,
         "av_gas": dust["av_gas"], "logsfr_line": out["logsfr_line"],
         "logsfr_sed": out["logsfr_sed"], "logmstar": logm,
         "logsfr_ms": logsfr_ms, "delta_ms": out["main_sequence"]["delta_ms"],
