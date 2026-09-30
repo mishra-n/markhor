@@ -1,15 +1,113 @@
-"""Run the stage DAG for a target, each stage in its own interpreter, skipping fresh ones."""
+"""Run the stage DAG for a target, each stage in its own interpreter, skipping fresh ones.
 
+A run holds an exclusive lock on <output_root>/<target>/.lock (``TargetLock``), so a manual
+``markhor run`` and a ``markhor sample run`` of the same target cannot write the same stage
+directories at once: the second one stops at once with a message naming the holder.
+"""
+
+import errno
+import fcntl
+import json
+import os
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 from markhor.config import load_config, load_settings
-from markhor.layout import Layout
-from markhor.manifest import code_hash, freshness, read_manifest
+from markhor.layout import Layout, guard_write
+from markhor.manifest import code_hash, freshness, now, read_manifest
 from markhor.registry import STAGES, downstream_closure, get_stage, upstream_closure
 from markhor.stage import stage_code_files, stage_inputs
+
+LOCK_NAME = ".lock"
+EXIT_LOCKED = 3          # `markhor run` exit code when another run holds the target's lock
+
+
+class TargetLocked(RuntimeError):
+    pass
+
+
+def _describe_holder(text):
+    try:
+        h = json.loads(text)
+    except ValueError:
+        return text.strip() or "holder unknown"
+    return "pid {} on {}, started {} ({})".format(
+        h.get("pid", "?"), h.get("host", "?"), h.get("started", "?"), " ".join(h.get("argv") or []))
+
+
+class TargetLock(object):
+    """Exclusive, non-blocking ``fcntl.flock`` on <output_root>/<target>/.lock.
+
+    The kernel drops the lock when the holding process exits, however it exits, so a crashed
+    run never leaves a stale lock behind. While held, the file records the holder's pid, host,
+    start time and command line for the message a second run prints.
+    """
+
+    def __init__(self, layout):
+        self.name = layout.name
+        self.path = guard_write(Path(layout.root) / LOCK_NAME, layout)
+        self._fh = None
+
+    def acquire(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(str(self.path), "a+")
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (IOError, OSError) as exc:
+            if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                fh.close()
+                raise
+            fh.seek(0)
+            holder = _describe_holder(fh.read())
+            fh.close()
+            raise TargetLocked(
+                "target {} is locked by another markhor run: {}. Lock file: {}. Wait for that run "
+                "to finish, or stop it; the lock is released when its process exits.".format(
+                    self.name, holder, self.path))
+        fh.seek(0)
+        fh.truncate()
+        fh.write(json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "started": now(),
+                             "argv": [sys.executable] + sys.argv}) + "\n")
+        fh.flush()
+        self._fh = fh
+        return self
+
+    def release(self):
+        fh, self._fh = self._fh, None
+        if fh is None:
+            return
+        try:
+            fh.seek(0)
+            fh.truncate()
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            fh.close()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
+        return False
+
+
+def lock_holder(layout):
+    """Description of the process holding the target's lock, or None if it is free."""
+    path = Path(layout.root) / LOCK_NAME
+    if not path.is_file():
+        return None
+    with open(str(path)) as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except (IOError, OSError) as exc:
+            if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                raise
+            return _describe_holder(fh.read())
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    return None
 
 
 def _select(stages=None, from_stage=None, until=None, with_deps=False):
@@ -44,7 +142,23 @@ def run(target, stages=None, force=False, from_stage=None, until=None, with_deps
     layout = Layout(cfg, settings)
     names = _select(stages, from_stage, until, with_deps)
     print("markhor: target {} -> {}".format(cfg.name, layout.root))
+    if dry_run:                      # writes nothing, so it neither needs nor takes the lock
+        holder = lock_holder(layout)
+        if holder:
+            print("  note: a markhor run of this target is in progress ({})".format(holder))
+        return _run_stages(names, cfg, settings, layout, force, dry_run, keep_going)
+    try:
+        lock = TargetLock(layout).acquire()
+    except TargetLocked as exc:
+        print("markhor: {}".format(exc), file=sys.stderr)
+        return EXIT_LOCKED
+    try:
+        return _run_stages(names, cfg, settings, layout, force, dry_run, keep_going)
+    finally:
+        lock.release()
 
+
+def _run_stages(names, cfg, settings, layout, force, dry_run, keep_going):
     failed = []
     for name in names:
         spec = get_stage(name)
@@ -96,6 +210,9 @@ def status(target):
     cfg = load_config(target)
     layout = Layout(cfg, settings)
     print("markhor: target {} ({})".format(cfg.name, layout.root))
+    holder = lock_holder(layout)
+    if holder:
+        print("  running now: {}".format(holder))
     print("  {:<13} {:<8} {:<20} {:>8}  {}".format("stage", "status", "finished", "seconds", "freshness"))
     for name in STAGES:
         manifest, fresh, reason, code_changed = stage_state(name, cfg, settings, layout)
