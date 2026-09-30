@@ -136,6 +136,7 @@ bagpipes:
   # Field files written by `markhor field build` set flux.
   photometry: mag
   use_spectrum: true
+  phot_err_floor: 0.0     # fractional systematic error added in quadrature to every band (e.g. 0.05)
   wave_range: null        # [lo, hi] observed VACUUM Angstrom of the spectrum that is fitted; null: all valid pixels
   err_scale: 1.15         # multiplies the spectrum errors before fitting
   mask_half_width: 12.0   # Angstrom masked around every emission line

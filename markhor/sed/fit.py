@@ -112,6 +112,7 @@ def settings_from_config(cfg, photometry_csv, spectrum_fits=None):
     s["photometry_csv"] = str(photometry_csv)
     s["photometry_mode"] = mode
     s["photometry_columns"] = list(PHOTOMETRY_COLUMNS[mode])
+    s["phot_err_floor"] = float(bp.get("phot_err_floor") or 0.0)
     s["spectrum_fits"] = None if spectrum_fits is None else str(spectrum_fits)
     s["spectrum_medium"] = None
     if spectrum_fits is not None:
@@ -290,6 +291,12 @@ def load_photometry(settings):
         flam, flam_err = ujy_to_flambda(value, err, pivots)
     else:
         flam, flam_err = filters.ab_mag_to_flambda(value, err, pivots)
+    # Systematic floor (calibration, aperture and instrument-to-instrument terms the
+    # formal errors leave out), a fraction of |flux| added in quadrature. Settings written
+    # before the key existed have no floor.
+    floor = float(settings.get("phot_err_floor") or 0.0)
+    if floor > 0:
+        flam_err = np.sqrt(flam_err ** 2 + (floor * np.abs(flam)) ** 2)
     phot = np.column_stack([flam, flam_err])
     validate_photometry(phot, settings["filter_curves"], allow_nonpositive=(mode == "flux"),
                         names=settings["bands"])
