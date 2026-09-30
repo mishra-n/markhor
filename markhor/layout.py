@@ -73,6 +73,18 @@ class LayoutError(RuntimeError):
     pass
 
 
+def guard_write(path, settings):
+    """Resolve ``path`` and raise unless it lies outside every read-only root."""
+    from pathlib import Path as _Path
+    path = _Path(path).resolve()
+    for ro in settings.read_only_roots:
+        if path == ro or ro in path.parents:
+            raise LayoutError(
+                "refusing to write to {} -- it is inside the read-only root {} "
+                "(settings.yaml: read_only_roots)".format(path, ro))
+    return path
+
+
 class Layout(object):
     def __init__(self, cfg, settings):
         self.name = cfg.name
@@ -81,13 +93,7 @@ class Layout(object):
         self._guard(self.root)
 
     def _guard(self, path):
-        path = Path(path).resolve()
-        for ro in self.read_only_roots:
-            if path == ro or ro in path.parents:
-                raise LayoutError(
-                    "refusing to write to {} -- it is inside the read-only root {} "
-                    "(settings.yaml: read_only_roots)".format(path, ro))
-        return path
+        return guard_write(path, self)
 
     def stage_dir(self, stage, create=True):
         if stage not in PRODUCTS:
