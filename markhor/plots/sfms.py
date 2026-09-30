@@ -120,15 +120,32 @@ def draw_sfms_panel(ax, sfr, z, *, logm_range=(7.0, 9.5), label_fs=13, tick_fs=N
                         ms=ms, markeredgecolor=CORAL, ecolor=CORAL, elinewidth=1 * lw_scale,
                         capsize=0.6 * ms, capthick=1 * lw_scale, zorder=5, label=label)
 
-    handles, labels = ax.get_legend_handles_labels()
-    ax.legend(handles, labels, fontsize=legend_fs, framealpha=0.85, loc="lower right",
-              edgecolor="0.8")
-
     ax.set_xlim(float(logm_range[0]), float(logm_range[1]))
+    handles, labels = ax.get_legend_handles_labels()
+    ax.legend(handles, labels, fontsize=legend_fs, framealpha=0.85,
+              loc=_legend_corner(ax, mass, sfr), edgecolor="0.8")
+
     ax.set_xlabel(r"$\log\,(M_\star\,/\,M_\odot)$", fontsize=label_fs)
     ax.set_ylabel(r"$\log\,(\mathrm{SFR}\,/\,M_\odot\,\mathrm{yr}^{-1})$", fontsize=label_fs)
     ax.minorticks_on()
     interior_ticks(ax, labelsize=tick_fs)
+
+
+def _legend_corner(ax, mass, sfr):
+    """"lower right" (the legacy placement) unless the target's points fall in the
+    lower-left of the panel, where that wide legend would cover them (low-mass targets)."""
+    if mass is None:
+        return "lower right"
+    ys = [p[0] for p in (_point(sfr.get("logsfr_sed")), _point(sfr.get("logsfr_line"))) if p]
+    if not ys:
+        return "lower right"
+    x0, x1 = ax.get_xlim()
+    y0, y1 = ax.get_ylim()
+    fx = (mass[0] - x0) / (x1 - x0)
+    fy = (min(ys) - y0) / (y1 - y0)
+    # Centre right clears both the points (lower left) and the ISM text box (upper left);
+    # matplotlib's "best" ignores that text box.
+    return "center right" if (fx < 0.6 and fy < 0.45) else "lower right"
 
 
 # ---------------------------------------------------------------------------
