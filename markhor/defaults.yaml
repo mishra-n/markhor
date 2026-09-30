@@ -107,6 +107,14 @@ photometry:
     reference: null       # space band pegged to (e.g. F814W_HST). null disables the peg and its check.
     via: null             # ground band compared against it (e.g. i)
     apply_to: ground      # ground (every non-space band) | [band keys]
+    # Guards on the MEASURED offset (reference - via after the emission-line correction). The
+    # peg transfers an aperture correction from the space band; an offset larger than
+    # max_offset_mag, or one less certain than max_offset_err_mag (the quadrature sum of the two
+    # bands' errors), is a photometry problem or noise rather than an aperture correction, and no
+    # band is shifted. propagate_error adds that offset uncertainty to every pegged band's error.
+    max_offset_mag: 0.6
+    max_offset_err_mag: 0.2
+    propagate_error: true
     check:
       templates: [starburst1, starburst2, irregular]
       tolerance_mag: 0.1

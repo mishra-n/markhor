@@ -109,6 +109,8 @@ def run_check(ctx, table, curves):
     if unmeasured:
         return not_possible_record(cfg, table, unmeasured)
     measured = float(mags[ref] - mags[via])
+    errs = dict(zip(table["band"], table["mag_ab_corr_err"]))
+    measured_err = float(np.hypot(errs[ref], errs[via]))
     root = peg_check.pyobs_root(ctx.settings)
     templates = {name: peg_check.load_template(name, root) for name in peg.check.templates}
     cc = peg.check.compare_curves
@@ -119,6 +121,7 @@ def run_check(ctx, table, curves):
                               peg.check.tolerance_mag, compare=compare or None,
                               peg_enabled=bool(peg.enabled))
     rec["peg_possible"] = True
+    rec["measured_offset_err"] = measured_err
     for name, col in rec["templates"].items():
         extra = ""
         if rec["compare_curves"]:
@@ -162,6 +165,21 @@ def run(ctx):
     emission_lines(ctx, table, curves)
 
     rec = run_check(ctx, table, curves)
+    apply = bool(peg.enabled and peg.reference is not None and rec["peg_possible"])
+    skip = None
+    if apply:
+        off, off_err = rec["measured_offset"], rec.get("measured_offset_err", 0.0)
+        if abs(off) > float(peg.max_offset_mag):
+            skip = "|{} - {}| = {:.3f} mag > max_offset_mag {:.2f}: not an aperture correction".format(
+                peg.reference, peg.via, abs(off), float(peg.max_offset_mag))
+        elif off_err > float(peg.max_offset_err_mag):
+            skip = "the {} - {} offset is uncertain by {:.3f} mag > max_offset_err_mag {:.2f}".format(
+                peg.reference, peg.via, off_err, float(peg.max_offset_err_mag))
+    if skip:
+        apply = False
+        ctx.log.warning("peg not applied: %s", skip)
+    rec["peg_applied"] = apply
+    rec["peg_skip_reason"] = skip
     ctx.write_json("peg_check", rec)
     if rec["peg_possible"] is False:
         ctx.log.warning("peg: %s", rec["verdict"])
@@ -175,22 +193,28 @@ def run(ctx):
         ctx.log.info("peg check: %s", rec["verdict"])
 
     offset = np.zeros(len(table))
+    offset_err = np.zeros(len(table))
     pegged = np.zeros(len(table), dtype=bool)
-    if peg.enabled and peg.reference is not None and rec["peg_possible"]:
+    if apply:
         targets = [b for b in cfg.peg_apply_to if b != peg.reference]
         if len(targets) != len(cfg.peg_apply_to):
             ctx.log.warning("photometry.peg.apply_to lists the reference %s; it is not shifted",
                             peg.reference)
         pegged = table["band"].isin(targets).values
         offset[pegged] = rec["measured_offset"]
-        ctx.log.info("peg: %+.4f mag (%s - %s) added to %s", rec["measured_offset"], peg.reference,
-                     peg.via, ", ".join(table["band"][pegged]))
+        if peg.propagate_error:
+            offset_err[pegged] = rec.get("measured_offset_err", 0.0)
+        ctx.log.info("peg: %+.4f +- %.4f mag (%s - %s) added to %s", rec["measured_offset"],
+                     rec.get("measured_offset_err", 0.0), peg.reference, peg.via,
+                     ", ".join(table["band"][pegged]))
     table["peg_offset"] = offset
+    table["peg_offset_err"] = offset_err
     table["pegged"] = pegged
     table["mag_final"] = table["mag_ab_corr"] + offset
-    table["mag_final_err"] = table["mag_ab_corr_err"]
+    table["mag_final_err"] = np.hypot(table["mag_ab_corr_err"], offset_err)
     if fluxes:
-        f, e = correct_flux(table["fnu_corr_ujy"].values, table["fnu_corr_ujy_err"].values, offset)
+        f, e = correct_flux(table["fnu_corr_ujy"].values, table["fnu_corr_ujy_err"].values, offset,
+                            offset_err)
         table["fnu_final_ujy"] = f
         table["fnu_final_ujy_err"] = e
         for band, fb, eb in zip(table["band"], f, e):
