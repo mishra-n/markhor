@@ -1,0 +1,141 @@
+"""photometry: SExtractor-segment photometry of the target in every band, dereddened.
+
+Writes phot_raw.csv (docs/products.md) and phot_diagnostic.pdf (each band's cutout with
+the segment that was summed and the background pixels).
+"""
+
+from collections import OrderedDict
+
+import numpy as np
+
+from markhor.cosmo import arcsec_per_kpc
+from markhor.imaging import (corrected_wcs, load_image, load_offsets, load_segmap,
+                             target_segment_id)
+from markhor.photometry import galactic_extinction, segment_photometry
+
+COLUMNS = ["band", "label", "image", "segment_id", "npix", "bkg_per_pix", "flux", "flux_err",
+           "mag_ab", "mag_ab_err", "a_lambda", "a_lambda_source", "mag_ab_dered",
+           "mag_ab_dered_err", "dra_arcsec", "ddec_arcsec", "note"]
+
+
+def run(ctx):
+    import pandas as pd
+
+    cfg = ctx.cfg
+    pcfg = cfg.photometry
+    seg_data, seg_wcs = load_segmap(cfg.segmap.file)
+    seg_id = target_segment_id(cfg, seg_data, seg_wcs)
+    ra, dec = float(cfg.target.ra), float(cfg.target.dec)
+    size_arcsec = float(pcfg.cutout_kpc) * arcsec_per_kpc(ctx.cosmo, cfg.z)
+    ctx.log.info("segment %d of %s; %.0f kpc cutout = %.2f\"", seg_id, cfg.segmap.file,
+                 pcfg.cutout_kpc, size_arcsec)
+
+    offsets = {}
+    if pcfg.apply_astrometry:
+        offsets = load_offsets(ctx.require("astrometry", "offsets"))
+        missing = [k for k in cfg.band_keys if k not in offsets]
+        if missing:
+            raise RuntimeError("astrometry/offsets.json has no offset for {}".format(missing))
+
+    source = cfg.reddening.source
+    rows, stamps = [], []
+    for band in cfg.bands_list:
+        data, header, wcs = load_image(band.image, band.hdu)
+        dra, ddec = offsets.get(band.key, (0.0, 0.0))
+        # The segmentation map lives on the astrometric reference frame, and offsets.json
+        # says how far this band's WCS places objects from that frame (band minus
+        # reference). corrected_wcs removes it, so this band's pixel -> sky lands in the
+        # reference frame; the segment's sky footprint is then reprojected onto the pixels
+        # that actually hold its light.
+        wcs = corrected_wcs(wcs, dra, ddec)
+        res = segment_photometry(data, header, wcs, seg_data, seg_wcs, seg_id, ra, dec,
+                                 size_arcsec, band.flux_method, band.mag_method, band.zp,
+                                 clip_sigma=pcfg.bkg_clip_sigma, bkg_seed=int(pcfg.bkg_seed))
+        del data
+        catalog_a = ctx.catalog["a_lambda"] if (source == "catalog" and band.a_lambda is None) else None
+        a_lambda, a_source = galactic_extinction(band, source, catalog_a)
+        row = OrderedDict([
+            ("band", band.key), ("label", band.label), ("image", band.image),
+            ("segment_id", seg_id), ("npix", res["npix"]), ("bkg_per_pix", res["bkg_per_pix"]),
+            ("flux", res["flux"]), ("flux_err", res["flux_err"]),
+            ("mag_ab", res["mag_ab"]), ("mag_ab_err", res["mag_ab_err"]),
+            ("a_lambda", a_lambda), ("a_lambda_source", a_source),
+            ("mag_ab_dered", res["mag_ab"] - a_lambda), ("mag_ab_dered_err", res["mag_ab_err"]),
+            ("dra_arcsec", dra), ("ddec_arcsec", ddec), ("note", res["note"]),
+        ])
+        rows.append(row)
+        stamps.append((band, res))
+        ctx.log.info("%-11s npix %5d  bkg %.4g +- %.4g  flux %.4g +- %.4g  AB %.4f +- %.4f  "
+                     "A=%.3f (%s)  offset (%+.4f, %+.4f)\"  [%s]", band.key, res["npix"],
+                     res["bkg_per_pix"], res["bkg_std"], res["flux"], res["flux_err"],
+                     res["mag_ab"], res["mag_ab_err"], a_lambda, a_source, dra, ddec, res["note"])
+
+    table = pd.DataFrame(rows, columns=COLUMNS)
+    table.to_csv(str(ctx.product("table")), index=False)
+    plot_stamps(ctx.product("plot"), stamps, seg_id, cfg, size_arcsec, bool(pcfg.apply_astrometry),
+                log=ctx.log)
+    return {"segment_id": seg_id, "apply_astrometry": bool(pcfg.apply_astrometry),
+            "mag_ab": {r["band"]: round(float(r["mag_ab"]), 4) for r in rows},
+            "mag_ab_dered": {r["band"]: round(float(r["mag_ab_dered"]), 4) for r in rows}}
+
+
+# ---------------------------------------------------------------------------
+# diagnostic figure
+# ---------------------------------------------------------------------------
+
+def plot_stamps(path, stamps, seg_id, cfg, size_arcsec, applied, log=None):
+    """One stamp per band on its own pixel grid: segment contour and background pixels."""
+    try:
+        _plot_stamps(path, stamps, seg_id, cfg, size_arcsec, applied, usetex=True)
+    except Exception as exc:  # a LaTeX failure must not lose the diagnostic
+        if log is not None:
+            log.warning("usetex rendering failed (%s); plotting without LaTeX", exc)
+        _plot_stamps(path, stamps, seg_id, cfg, size_arcsec, applied, usetex=False)
+
+
+def _plot_stamps(path, stamps, seg_id, cfg, size_arcsec, applied, usetex):
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import ListedColormap
+    from astropy.visualization import ImageNormalize, ZScaleInterval
+
+    from markhor.plots.style import tex_escape
+
+    order = [k for k in cfg.stamp_order if any(b.key == k for b, _ in stamps)]
+    by_key = {b.key: (b, r) for b, r in stamps}
+    n = len(order)
+    ncol = min(n, 6)
+    nrow = int(np.ceil(n / float(ncol)))
+    bkg_cmap = ListedColormap([(0, 0, 0, 0), (0.2, 0.5, 1.0, 0.25)])
+    rc = {"text.usetex": usetex, "font.family": "serif", "font.size": 12}
+    with plt.rc_context(rc):
+        fig = plt.figure(figsize=(3.6 * ncol, 4.0 * nrow))
+        for i, key in enumerate(order):
+            band, res = by_key[key]
+            ax = fig.add_subplot(nrow, ncol, i + 1, projection=res["cut_wcs"])
+            cut = res["cut"]
+            finite = cut[np.isfinite(cut)]
+            norm = ImageNormalize(finite if finite.size else np.zeros(1), interval=ZScaleInterval())
+            ax.imshow(cut, origin="lower", cmap="Greys", norm=norm)
+            ax.imshow(res["bkg_mask"].astype(float), origin="lower", cmap=bkg_cmap, vmin=0, vmax=1,
+                      interpolation="nearest")
+            if res["mask"].any():
+                ax.contour(res["mask"].astype(float), levels=[0.5], colors="red", linewidths=1.2)
+            label = band.label if usetex else band.label.replace("$", "")
+            ax.set_title(label, fontsize=13)
+            pm = r"$\pm$" if usetex else "+-"
+            txt = "AB {:.3f} {} {:.3f}\n{} px".format(res["mag_ab"], pm, res["mag_ab_err"], res["npix"])
+            ax.text(0.03, 0.97, txt, transform=ax.transAxes, va="top", ha="left", fontsize=10,
+                    color="k", bbox=dict(facecolor="white", alpha=0.7, lw=0))
+            for coord in ax.coords:
+                coord.set_ticklabel_visible(False)
+                coord.set_ticks_visible(False)
+                coord.set_axislabel("")
+        esc = tex_escape if usetex else str
+        arc = r"$''$" if usetex else '"'
+        fig.suptitle("segment {} of {}; {:.0f} kpc = {:.1f}{} cutouts; blue: background pixels; "
+                     "astrometric offsets {}".format(
+                         seg_id, esc(cfg.segmap.file.split("/")[-1]), cfg.photometry.cutout_kpc,
+                         size_arcsec, arc, "applied" if applied else "not applied"), fontsize=12)
+        fig.tight_layout()
+        fig.savefig(str(path))
+        plt.close(fig)

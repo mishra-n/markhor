@@ -1,0 +1,198 @@
+# markhor defaults.
+#
+# A target file (targets/<name>.yaml) overrides any subset of these keys. Keys that are not
+# listed here are rejected, so a typo fails loudly instead of silently falling back to a
+# default. Sections marked "free-form" are passed through without key checking.
+#
+# Relative paths in a target file resolve against `paths.data_dir`; a path written as
+# `markhor:<rel>` resolves against the markhor repository (e.g. `markhor:filters/...`).
+
+target:
+  name: null              # required. Output directory name and bagpipes object ID.
+  field: null             # CUBS_allspec FIELD (e.g. J2135-5316). null: field of the nearest catalog source.
+  ra: null                # required, deg
+  dec: null               # required, deg
+  z: null                 # required. Systemic redshift used by every stage.
+  qso: null               # {ra: .., dec: ..}. null: RA_QSO/DEC_QSO of the field in CUBS_allspec.
+
+paths:
+  data_dir: null          # required
+
+# FlatLambdaCDM(H0=70, Om0=0.3) matches bagpipes' internal cosmology. `Planck18` is accepted
+# for reproducing the pre-markhor [target] products, which used it for kpc <-> arcsec.
+cosmology: FlatLambdaCDM(H0=70, Om0=0.3)
+
+muse:
+  cube: null              # required
+  wave_medium: air        # air | vacuum -- the cube's wavelength convention
+  notch: null             # [lo, hi] observed Angstrom blanked by the AO notch filter; null if none
+  lsf: muse_udf           # line-spread function: Bacon+17 UDF FWHM(lambda) polynomial
+
+segmap:
+  file: null              # required. SExtractor segmentation map (the photometric footprint).
+  segment_id: null        # null: the segment under (target.ra, target.dec)
+
+# One entry per image. Keys:
+#   key            unique band id used everywhere (e.g. g, F814W_HST)
+#   label          stamp title (LaTeX allowed)
+#   image          image file
+#   hdu            null = first HDU holding a 2-D image
+#   filter_curve   two-column ASCII throughput (Angstrom, T)
+#   flux_method    dn_over_exptime | dn_gain_over_exptime | as_is
+#   mag_method     zeropoint | photflam | header_zp
+#   zp             AB zero point for mag_method: zeropoint
+#   space          true for space-based imaging (peg reference; excluded from `apply_to: ground`)
+#   reddening_key  CUBS_allspec column suffix, A_<key> (G, R, I, Z, H)
+#   a_lambda       explicit Galactic A_lambda in mag; overrides the catalog value
+#   sed            include in the bagpipes fit
+bands: []
+
+reddening:
+  source: catalog         # catalog: A_<reddening_key> of the field in CUBS_allspec | table: a_lambda only
+
+astrometry:
+  compute: true
+  reference: null         # band key whose WCS defines the frame; offsets are relative to it
+  detect_band: null       # band used to detect sources (null: the first space band, else reference)
+  include_muse: true      # also measure the MUSE white-light image
+  detect_nsigma: 4.0
+  detect_npix: 6
+  snr_min: 4.0
+  exclude_qso_arcsec: 15.0
+  min_separation_arcsec: 0.75
+  # Centre-of-mass centroids in a box recentred `centroid_iterations` times. A single pass
+  # in a box smaller than the sources (the pre-markhor 11 native pixels, 0.33" on HST)
+  # stays near where the box was put and underestimates offsets ([target] F814W: 0.155" vs
+  # 0.35" from iterated 2" boxes and 2-D Gaussian fits alike).
+  centroid_box_arcsec: 2.0
+  centroid_iterations: 5
+  aperture_arcsec: 0.15   # radius of the S/N and saturation aperture
+  saturation_frac: 0.8    # a source is saturated if its peak exceeds this fraction of the image max
+  override: {}            # free-form: band -> [dra_arcsec, ddec_arcsec], used instead of the measured offset
+
+photometry:
+  apply_astrometry: true  # reproject the segment with astrometry-corrected WCSs
+  cutout_kpc: 120.0
+  bkg_clip_sigma: 2.5
+  bkg_seed: 42            # subsample of background pixels when there are more than 200000
+  emline_correction: true
+  # photon: line/continuum = sum(EW lam T(lam)) / int T lam dlam (exact for a continuum flat in
+  # f_lambda). legacy: the pre-markhor sum(EW T) / (int T / max T), which is too small by a
+  # factor max T unless the curve is peak-normalised (0.44 for the ACS F814W throughput).
+  emline_norm: photon
+  peg:
+    enabled: true
+    reference: null       # space band pegged to (e.g. F814W_HST). null disables the peg and its check.
+    via: null             # ground band compared against it (e.g. i)
+    apply_to: ground      # ground (every non-space band) | [band keys]
+    check:
+      templates: [starburst1, starburst2, irregular]
+      tolerance_mag: 0.1
+      on_fail: warn       # warn | error
+      compare_curves: {}  # free-form: band -> pyobs filter name, reported as a filter-curve systematic
+
+spectrum:
+  extraction: segmap      # segmap | circle
+  aperture_kpc: null      # radius for extraction: circle
+  annulus_kpc: [1.0, 14.0]
+  subtract_contamination: true
+  apply_astrometry: false # shift the segment onto MUSE using the measured MUSE offset
+
+lines:
+  fit: auto               # auto | [line names]
+  exclude: []             # removed from the auto list
+  candidates: [OII_3727, OII_3729, NeIII_3869, Hdelta, Hgamma, Hbeta, OIII_4960, OIII_5008,
+               NII_6549, Halpha, NII_6585, SII_6718, SII_6732]
+  edge_margin: 20.0       # Angstrom a line centre must sit inside the valid spectrum
+  notch_margin: 10.0      # Angstrom around the AO notch
+  sky_lines: [5577.34, 6300.30, 6367.67, 6484.0, 6830.0, 7914.0]   # observed, cube medium
+  sky_half_width: 10.0
+  continuum_half_width: 50.0
+  tie_widths: true        # one sigma_v shared by every line
+  sigma_v_bounds: [10.0, 500.0]
+  dz_bound: 0.002
+  mcmc:
+    nwalkers: 60
+    nsteps: 3000          # the autocorrelation time is ~150 steps for [target]; 1000 kept only ~3.5 tau
+    burnin: 1000
+    thin: 1
+    seed: 42
+
+bagpipes:
+  use_spectrum: true
+  wave_range: null        # [lo, hi] observed VACUUM Angstrom of the spectrum that is fitted; null: all valid pixels
+  err_scale: 1.15         # multiplies the spectrum errors before fitting
+  mask_half_width: 12.0   # Angstrom masked around every emission line
+  sky_half_width: 10.0    # Angstrom masked around lines.sky_lines
+  n_live: 400
+  seed: 1
+  calib:
+    order: 1              # Chebyshev order of the spectrophotometric calibration
+    c0: [-3.0, 3.0]
+    c0_mu: 1.0
+    c0_sigma: 8.0
+    cn: [-10.0, 10.0]
+    cn_mu: 0.0
+    cn_sigma: 8.0
+  # free-form: passed to bagpipes as fit_instructions (two-number lists become (lo, hi)
+  # tuples, longer lists stay lists); redshift and calib are added by markhor.
+  fit_instructions:
+    exponential:
+      age: [0.0001, 15.0]
+      age_prior: log_10
+      tau: [0.01, 5.0]
+      massformed: [2.0, 13.0]
+      metallicity: [0.01, 1.2]
+    dust:
+      type: Calzetti
+      Av: [0.0, 2.0]
+    noise:
+      type: white_scaled
+      scaling: [1.0, 10.0]
+      scaling_prior: log_10
+  sfr_timescale_myr: 100
+  bin_width: 300.0        # Angstrom; binned spectrum drawn in the SED panel
+  n_posterior: 1000000    # >= chain length keeps every sample (deterministic products)
+
+calib_lines:
+  n_draws: 10000          # line-chain x calibration-posterior draws (calibrate_emission_lines.py default)
+  seed: 42
+
+sfr:
+  recipe: auto            # auto (Halpha if fitted, else Hbeta) | halpha | hbeta
+  dust: auto              # auto (Balmer decrement if S/N allows, else SED Av) | balmer | sed | none
+  min_snr_decrement: 3.0
+  # Balmer lines a decrement may use. Hdelta is left out by default: the line fit does not
+  # model stellar Balmer absorption, which biases the weak high-order lines low.
+  decrement_lines: [Halpha, Hbeta, Hgamma]
+  log_c_halpha: 41.27     # Kennicutt & Evans 2012, Kroupa IMF: log SFR = log L(Halpha) - 41.27
+  extra_scatter_dex: 0.0  # added in quadrature to the line SFR uncertainty
+  main_sequence: boogaard2018
+
+environment:
+  dv_kms: 500.0
+  outer_radius_mpc: 4.0
+  panel_half_width_kpc: 750.0
+  exclude_non_muse_within_kpc: 300.0
+  qso_box_arcmin: 0.5
+  exclude_id_muse: []
+  mass_match_arcsec: 1.0
+  colorbar_dv_kms: 200.0
+  logmstar_override: null # null: target mass from this run's bagpipes fit
+  z_ref: catalog          # velocity zero point: catalog (the target's CUBS_allspec REDSHIFT) | target (target.z)
+  rmag_columns: null      # r-band magnitude priority for L/L*; null: DES, Magellan, Legacy, MUSE
+
+figure:
+  stamp_order: null       # null: order of `bands`
+  stamp_reference: null   # null: astrometry.reference
+  stamp_size_kpc: 50.0
+  circle_radius_kpc: 8.0
+  arcsec_bar: 2.0
+  scalebar_kpc: 20.0
+  env_ticks_kpc: [-750, -500, -250, 0, 250, 500, 750]
+  line_panels: null       # null: up to five fitted lines, bluest first
+  line_panel_half_width: 10.0
+  line_band_samples: 200  # posterior draws behind the line-panel model band
+  seed: 0                 # fixes that subsample
+  sed_xlim: [3800.0, 20000.0]
+  sfms_logm_range: [7.0, 9.5]

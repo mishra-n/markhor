@@ -1,0 +1,426 @@
+"""The data bagpipes fits, and the bagpipes plumbing shared by sed_fit and sed_products.
+
+sed_fit describes its inputs in fit_settings.json (``settings_from_config``) and builds the
+galaxy from that description (``load_fit_data`` -> ``make_galaxy``). sed_products rebuilds
+the galaxy from the same file through the same functions, and checks the result against the
+recorded ``data_sha1``, so the reattached posterior always sees exactly the fitted data.
+
+Photometry: ``mag_final`` of phot_correct/phot_bagpipes.csv for the SED bands, converted to
+f_lambda at each band's pivot wavelength ('ergscma').
+
+Spectrum: spectrum/spectrum_1d.fits, processed in the pre-markhor order
+(``*_testBagpipes.py:260-290``) so that ``wave_range`` is in vacuum:
+
+    cube medium -> vacuum, ERR x err_scale, wave_range cut, emission-line mask,
+    sky-line mask, AO-notch mask, drop non-finite / zero-flux / non-positive-error pixels
+
+Every mask is recorded as data (line list, sky and notch wavelengths in vacuum), so
+fit_settings.json alone defines the fitted pixels. The first and last fitted pixels are
+the domain of bagpipes' calibration polynomial (``spec_domain``, see markhor.sed.calib).
+
+Kept importable under Python 3.7 (the bagpipes environment); bagpipes itself is imported
+lazily.
+"""
+
+import contextlib
+import copy
+import csv
+import functools
+import hashlib
+import json
+import os
+import sys
+import types
+import warnings
+from collections import OrderedDict
+from pathlib import Path
+
+import numpy as np
+
+from markhor import filters, lines
+from markhor.manifest import fingerprint
+
+PHOT_COLUMNS = ["mag_final", "mag_final_err"]
+
+
+# ---------------------------------------------------------------------------
+# fit_settings.json
+# ---------------------------------------------------------------------------
+
+def _vacuum(wave, medium):
+    """Observed wavelengths given in ``medium`` as a list of vacuum floats."""
+    w = np.atleast_1d(np.asarray(wave, dtype=float))
+    if medium == "air":
+        w = np.atleast_1d(lines.air_to_vac(w))
+    return [float(x) for x in w]
+
+
+def spectrum_medium(path, default):
+    """(medium, from_header): the AIRORVAC keyword of the spectrum, else ``default``."""
+    from astropy.io import fits
+    with fits.open(str(path)) as hdul:
+        value = None
+        for hdu in hdul:
+            if "AIRORVAC" in hdu.header:
+                value = str(hdu.header["AIRORVAC"]).strip().lower()
+                break
+    if value is None:
+        return default, False
+    if value.startswith("vac"):
+        return "vacuum", True
+    if value == "air":
+        return "air", True
+    raise ValueError("{}: AIRORVAC = '{}' is neither air nor vac".format(path, value))
+
+
+def settings_from_config(cfg, photometry_csv, spectrum_fits=None):
+    """Everything that defines the fitted data (the fit_settings.json inputs block)."""
+    bp = cfg.bagpipes
+    cube_medium = cfg.muse.wave_medium
+    bands = cfg.sed_band_keys
+    s = OrderedDict()
+    s["name"] = cfg.name
+    s["z"] = cfg.z
+    s["bands"] = list(bands)
+    s["band_labels"] = [cfg.band(k).label for k in bands]
+    s["filter_curves"] = [cfg.band(k).filter_curve for k in bands]
+    s["photometry_csv"] = str(photometry_csv)
+    s["photometry_columns"] = list(PHOT_COLUMNS)
+    s["spectrum_fits"] = None if spectrum_fits is None else str(spectrum_fits)
+    s["spectrum_medium"] = None
+    if spectrum_fits is not None:
+        s["spectrum_medium"] = spectrum_medium(spectrum_fits, cube_medium)[0]
+    s["wave_range"] = None if bp.wave_range is None else [float(w) for w in bp.wave_range]
+    s["err_scale"] = float(bp.err_scale)
+    s["mask_half_width"] = float(bp.mask_half_width)
+    s["mask_lines"] = list(lines.LINES)
+    s["sky_half_width"] = float(bp.sky_half_width)
+    s["sky_lines_vac"] = _vacuum(cfg.lines.sky_lines or [], cube_medium)
+    s["notch_vac"] = _vacuum(cfg.muse.notch, cube_medium) if cfg.muse.notch else None
+    s["n_live"] = int(bp.n_live)
+    s["seed"] = int(bp.seed)
+    s["sampler"] = "multinest"
+    s["calib_order"] = int(bp.calib.order) if spectrum_fits is not None else None
+    return s
+
+
+def tuplify(obj):
+    """Deep copy of ``obj`` with every two-number list made a tuple (a bagpipes fitted range).
+
+    Longer lists (e.g. a continuity SFH's bin_edges) stay lists.
+    """
+    if isinstance(obj, dict):
+        return {k: tuplify(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        items = [tuplify(v) for v in obj]
+        if len(items) == 2 and all(_is_number(v) for v in items):
+            return tuple(items)
+        return items
+    return copy.deepcopy(obj)
+
+
+def _is_number(v):
+    return isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, bool)
+
+
+def calib_instructions(calib_cfg):
+    """bagpipes' polynomial_bayesian calibration block (``*_testBagpipes.py:357-368``)."""
+    c = {"type": "polynomial_bayesian"}
+    for n in range(int(calib_cfg["order"]) + 1):
+        pre = "c0" if n == 0 else "cn"
+        key = str(n)
+        c[key] = tuple(float(x) for x in calib_cfg[pre])
+        c[key + "_prior"] = "Gaussian"
+        c[key + "_prior_mu"] = float(calib_cfg[pre + "_mu"])
+        c[key + "_prior_sigma"] = float(calib_cfg[pre + "_sigma"])
+    return c
+
+
+def fit_instructions_from_config(cfg, use_spectrum=None):
+    """cfg.bagpipes.fit_instructions with ranges as tuples, plus redshift and calib.
+
+    Plain dicts only: bagpipes stores str(fit_instructions) in the .h5 and eval()s it back.
+    """
+    bp = cfg.bagpipes
+    use_spectrum = bp.use_spectrum if use_spectrum is None else use_spectrum
+    fi = tuplify(bp.fit_instructions.to_dict())
+    fi["redshift"] = cfg.z
+    if use_spectrum:
+        fi["calib"] = calib_instructions(bp.calib.to_dict())
+    else:
+        fi.pop("calib", None)
+    return fi
+
+
+def write_settings(path, settings):
+    from markhor.manifest import _json_default
+    with open(str(path), "w") as fh:
+        json.dump(settings, fh, indent=2, default=_json_default)
+
+
+def read_settings(path):
+    with open(str(path)) as fh:
+        s = json.load(fh, object_pairs_hook=OrderedDict)
+    s["fit_instructions"] = tuplify(s["fit_instructions"])      # plain dicts (see above)
+    return s
+
+
+def same_instructions(a, b):
+    return _canon(a) == _canon(b)
+
+
+def _canon(obj):
+    if isinstance(obj, dict):
+        return {k: _canon(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return tuple(_canon(v) for v in obj)
+    if _is_number(obj):
+        return float(obj)
+    return obj
+
+
+# ---------------------------------------------------------------------------
+# photometry
+# ---------------------------------------------------------------------------
+
+def read_photometry_csv(path, bands, columns=PHOT_COLUMNS):
+    """(mag, mag_err) arrays for ``bands`` (in that order) from a table with a `band` column."""
+    mag_col, err_col = columns
+    with open(str(path)) as fh:
+        rows = list(csv.DictReader(fh))
+    by_band = {}
+    for r in rows:
+        by_band.setdefault(r["band"].strip(), []).append(r)
+    mag, err = [], []
+    for b in bands:
+        found = by_band.get(b, [])
+        if len(found) != 1:
+            raise ValueError("{}: expected one row for band '{}', found {}".format(path, b, len(found)))
+        for col in (mag_col, err_col):
+            if col not in found[0]:
+                raise ValueError("{}: no column '{}'".format(path, col))
+        mag.append(float(found[0][mag_col]))
+        err.append(float(found[0][err_col]))
+    return np.array(mag), np.array(err)
+
+
+def validate_photometry(photometry, filt_list):
+    """The pre-markhor sanity checks (``*_testBagpipes.py:59-73``)."""
+    if photometry.shape[0] != len(filt_list):
+        raise ValueError("Photometry rows ({}) != filters ({}).".format(photometry.shape[0], len(filt_list)))
+    if not np.all(np.isfinite(photometry)):
+        raise ValueError("Non-finite photometry values at indices: {}.".format(
+            np.where(~np.isfinite(photometry))))
+    flux, err = photometry[:, 0], photometry[:, 1]
+    if np.any(flux <= 0):
+        raise ValueError("Non-positive flux values: {}.".format(flux[flux <= 0]))
+    if np.any(err <= 0):
+        raise ValueError("Non-positive flux errors: {}.".format(err[err <= 0]))
+
+
+def load_photometry(settings):
+    """(n_band, 2) f_lambda and its error [erg/s/cm2/A] at each band's pivot."""
+    mag, err = read_photometry_csv(settings["photometry_csv"], settings["bands"],
+                                   settings["photometry_columns"])
+    pivots = np.array([filters.load_filter(p).pivot for p in settings["filter_curves"]])
+    flam, flam_err = filters.ab_mag_to_flambda(mag, err, pivots)
+    phot = np.column_stack([flam, flam_err])
+    validate_photometry(phot, settings["filter_curves"])
+    return phot
+
+
+# ---------------------------------------------------------------------------
+# spectrum
+# ---------------------------------------------------------------------------
+
+def read_spectrum(path):
+    """(WAVE, FLUX, ERR) of the SPECTRUM table (else the first extension)."""
+    import astropy.units as u
+    from astropy.io import fits
+    with fits.open(str(path)) as hdul:
+        try:
+            hdu = hdul["SPECTRUM"]
+        except KeyError:
+            hdu = hdul[1]
+        unit = hdu.header.get("FLUXUNIT")
+        if unit is not None:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", u.UnitsWarning)      # "multiple slashes"
+                scale = u.Unit(unit).to(u.erg / u.s / u.cm ** 2 / u.AA)
+            if not np.isclose(scale, 1.0, rtol=1e-12, atol=0):
+                raise ValueError("{}: FLUXUNIT '{}' is not erg/s/cm2/A".format(path, unit))
+        tbl = hdu.data
+        return (np.array(tbl["WAVE"], dtype=float), np.array(tbl["FLUX"], dtype=float),
+                np.array(tbl["ERR"], dtype=float))
+
+
+def spectrum_masks(wave_vac, flux, err, settings):
+    """{reason: pixels dropped for that reason}, on the vacuum grid."""
+    none = np.zeros(wave_vac.shape, dtype=bool)
+    out = OrderedDict()
+    wr = settings.get("wave_range")
+    out["wave_range"] = ~((wave_vac >= wr[0]) & (wave_vac <= wr[1])) if wr else none
+    names = settings.get("mask_lines") or []
+    hw = float(settings.get("mask_half_width") or 0.0)
+    out["emission_lines"] = (lines.emission_mask(wave_vac, float(settings["z"]), medium="vacuum",
+                                                 half_width=hw, names=list(names))
+                             if names and hw > 0 else none)
+    out["sky_lines"] = lines.sky_mask(wave_vac, settings.get("sky_lines_vac") or [],
+                                      float(settings.get("sky_half_width") or 0.0))
+    out["notch"] = lines.notch_mask(wave_vac, settings.get("notch_vac"))
+    out["bad_pixels"] = ~lines.valid_pixels(flux, err)
+    return out
+
+
+def load_spectrum(settings):
+    """(spectrum (n, 3) [vacuum A, f_lambda, error], {mask: n pixels it drops})."""
+    wave, flux, err = read_spectrum(settings["spectrum_fits"])
+    medium = settings["spectrum_medium"]
+    if medium not in ("air", "vacuum"):
+        raise ValueError("spectrum_medium must be 'air' or 'vacuum', not {!r}".format(medium))
+    wave_vac = np.asarray(lines.air_to_vac(wave), dtype=float) if medium == "air" else wave
+    err = err * float(settings["err_scale"])
+    masks = spectrum_masks(wave_vac, flux, err, settings)
+    drop = np.zeros(wave.shape, dtype=bool)
+    for m in masks.values():
+        drop |= m
+    spec = np.column_stack([wave_vac, flux, err])[~drop]
+    if spec.shape[0] < 2:
+        raise ValueError("{}: only {} spectrum pixels survive the masks".format(
+            settings["spectrum_fits"], spec.shape[0]))
+    if np.any(np.diff(spec[:, 0]) <= 0):
+        raise ValueError("{}: wavelengths are not strictly increasing".format(settings["spectrum_fits"]))
+    counts = OrderedDict((k, int(v.sum())) for k, v in masks.items())
+    counts["kept"] = int(spec.shape[0])
+    return spec, counts
+
+
+def load_fit_data(settings):
+    """(spectrum or None, photometry, mask counts) exactly as handed to bagpipes."""
+    phot = load_photometry(settings)
+    if not settings.get("spectrum_fits"):
+        return None, phot, {}
+    spec, counts = load_spectrum(settings)
+    return spec, phot, counts
+
+
+def data_sha1(spectrum, photometry):
+    h = hashlib.sha1()
+    for a in (spectrum, photometry):
+        if a is None:
+            h.update(b"none")
+            continue
+        a = np.ascontiguousarray(a, dtype=np.float64)
+        h.update(str(a.shape).encode())
+        h.update(a.tobytes())
+    return h.hexdigest()
+
+
+def describe_data(settings, spectrum, photometry):
+    """Add the data-derived fields (pixel count, calib domain, digest, input fingerprints)."""
+    s = OrderedDict(settings)
+    s["n_spec_pixels"] = None if spectrum is None else int(spectrum.shape[0])
+    s["spec_domain"] = None if spectrum is None else [float(spectrum[0, 0]), float(spectrum[-1, 0])]
+    s["pivots"] = [float(filters.load_filter(p).pivot) for p in settings["filter_curves"]]
+    s["data_sha1"] = data_sha1(spectrum, photometry)
+    s["inputs"] = input_fingerprints(settings)
+    return s
+
+
+def input_fingerprints(settings):
+    out = OrderedDict()
+    out["photometry_csv"] = fingerprint(settings["photometry_csv"])
+    if settings.get("spectrum_fits"):
+        out["spectrum_fits"] = fingerprint(settings["spectrum_fits"])
+    out["filter_curves"] = [fingerprint(p) for p in settings["filter_curves"]]
+    return out
+
+
+def changed_inputs(settings):
+    """Recorded input files whose content (sha1) differs from what the fit read."""
+    rec = settings.get("inputs") or {}
+    now = input_fingerprints(settings)
+    changed = []
+    for key in ("photometry_csv", "spectrum_fits"):
+        if key in rec and rec[key].get("sha1") != now.get(key, {}).get("sha1"):
+            changed.append(rec[key]["path"])
+    for a, b in zip(rec.get("filter_curves", []), now["filter_curves"]):
+        if a.get("sha1") != b.get("sha1"):
+            changed.append(a["path"])
+    return changed
+
+
+def check_data(settings, spectrum, photometry):
+    """Raise unless the rebuilt arrays are bit-identical to the fitted ones."""
+    want = settings.get("data_sha1")
+    if want is None:
+        return
+    got = data_sha1(spectrum, photometry)
+    if got != want:
+        raise RuntimeError(
+            "the rebuilt bagpipes data differ from what sed_fit fitted (data_sha1 {} != {}); "
+            "changed inputs: {}. Rerun sed_fit.".format(got, want, changed_inputs(settings) or "none"))
+
+
+# ---------------------------------------------------------------------------
+# bagpipes plumbing
+# ---------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def bagpipes_workdir(path, create=True):
+    """Run bagpipes inside ``path``.
+
+    bagpipes reads and writes ./pipes/... relative to the cwd, but creates those directories
+    under the cwd it was *imported* from (bagpipes.utils.working_dir), so both are pointed at
+    ``path`` and restored afterwards.
+    """
+    import bagpipes  # noqa: F401
+    butils = sys.modules["bagpipes.utils"]
+    path = Path(path).resolve()
+    if create:
+        for sub in ("posterior", "plots", "cats"):
+            (path / "pipes" / sub).mkdir(parents=True, exist_ok=True)
+    elif not (path / "pipes" / "posterior").is_dir():
+        raise IOError("no bagpipes tree at {}".format(path / "pipes"))
+    old_cwd, old_wd = os.getcwd(), butils.working_dir
+    os.chdir(str(path))
+    butils.working_dir = str(path)
+    try:
+        yield path
+    finally:
+        os.chdir(old_cwd)
+        butils.working_dir = old_wd
+
+
+@contextlib.contextmanager
+def seeded_multinest(seed):
+    """Pass ``seed`` to the pymultinest.run call inside bagpipes' fit.fit().
+
+    fit.fit() takes no seed and pymultinest.run defaults to seed=-1 (the system clock).
+    """
+    import bagpipes  # noqa: F401
+    module = sys.modules["bagpipes.fitting.fit"]
+    pmn = module.pmn
+    module.pmn = types.SimpleNamespace(run=functools.partial(pmn.run, seed=int(seed)))
+    try:
+        yield
+    finally:
+        module.pmn = pmn
+
+
+def make_galaxy(settings, spectrum, photometry):
+    """The bagpipes galaxy (ID = target name) for the prepared arrays."""
+    import bagpipes
+    has_spec = spectrum is not None
+
+    def load_data(_id=None):
+        if has_spec:
+            return np.array(spectrum, dtype=float), np.array(photometry, dtype=float)
+        return np.array(photometry, dtype=float)
+
+    galaxy = bagpipes.galaxy(ID=settings["name"], load_data=load_data,
+                             filt_list=list(settings["filter_curves"]), spectrum_exists=has_spec,
+                             phot_units="ergscma", spec_units="ergscma")
+    if has_spec and not np.array_equal(galaxy.spectrum, spectrum):
+        raise RuntimeError("bagpipes altered the spectrum (edge trimming or a masks/ file)")
+    return galaxy

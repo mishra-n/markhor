@@ -1,0 +1,194 @@
+"""Segmentation-map photometry and its corrections.
+
+* ``segment_photometry``: port of the pre-markhor photometry/run_multiband_photometry_v4.py.
+  The target's SExtractor segment is reprojected (nearest pixel) onto a cutout of each
+  band; the background is the sigma-clipped median of the segmentation-background
+  (seg == 0) pixels of the cutout and the flux error is its scatter times sqrt(npix).
+* ``galactic_extinction``: A_lambda per band from CUBS_allspec or the config.
+* ``emission_line_correction``: port of photometry/emission_line_correct_photometry.py.
+"""
+
+import math
+
+import numpy as np
+
+try:  # numpy >= 2 renamed trapz
+    _trapz = np.trapezoid
+except AttributeError:  # pragma: no cover
+    _trapz = np.trapz
+from astropy.stats import sigma_clipped_stats
+
+from markhor.astrometry import pixel_scale_arcsec
+from markhor.imaging import reproject_segmap
+
+# run_multiband_photometry_v4.py:47 and :56. The seed is not a config key yet.
+MAX_BKG_SAMPLE = 200000
+BKG_SEED = 42
+# Cutout half width = half the window + 10 pixels (:270); fall back to the whole image when
+# the cutout has no more than 100 background pixels (:295).
+CUTOUT_PAD_PIX = 10
+MIN_BKG_PIX = 100
+HEADER_ZP_KEYS = ("MAGZP", "MAGZPT", "MAGZERO", "ZP", "ZEROPOINT")   # :138
+
+
+def bkg_stats(pixels, sigma, max_sample=MAX_BKG_SAMPLE, seed=BKG_SEED):
+    """Sigma-clipped (median, std) of the finite pixels, subsampled to ``max_sample``."""
+    pixels = np.asarray(pixels, dtype=float).ravel()
+    pixels = pixels[np.isfinite(pixels)]
+    if pixels.size == 0:
+        return np.nan, np.nan
+    if pixels.size > max_sample:
+        pixels = np.random.RandomState(seed).choice(pixels, max_sample, replace=False)
+    _, med, std = sigma_clipped_stats(pixels, sigma=sigma)
+    return float(med), float(std)
+
+
+def count_rate_factor(header, flux_method):
+    """Summed image units -> count rate (run_multiband_photometry_v4.py:89-111)."""
+    exptime = header.get("EXPTIME", header.get("TEXPTIME", 1.0)) or 1.0
+    gain = header.get("GAIN", header.get("EGAIN", 1.0))
+    if gain is None or gain <= 0:
+        gain = 1.0
+    if flux_method == "dn_over_exptime":
+        return 1.0 / exptime
+    if flux_method == "dn_gain_over_exptime":
+        return gain / exptime
+    if flux_method == "as_is":
+        return 1.0
+    raise ValueError("unknown flux_method '{}'".format(flux_method))
+
+
+def ab_mag(count_rate, header, mag_method, zp=None):
+    """(AB mag, provenance note) of a count rate (run_multiband_photometry_v4.py:114-146).
+
+    photflam: -2.5 log10(cr PHOTFLAM) - 5 log10(PHOTPLAM) - 2.408; zeropoint: the config
+    ``zp``; header_zp: the first of HEADER_ZP_KEYS in the header.
+    """
+    if not count_rate > 0:
+        return np.nan, "non-positive flux"
+    if mag_method == "photflam":
+        photflam, photplam = header.get("PHOTFLAM"), header.get("PHOTPLAM")
+        if photflam is None or photplam is None:
+            return np.nan, "PHOTFLAM/PHOTPLAM missing"
+        mag = -2.5 * math.log10(count_rate * photflam) - 5.0 * math.log10(photplam) - 2.408
+        return mag, "PHOTFLAM={:.4e}".format(photflam)
+    if mag_method == "zeropoint":
+        if zp is None:
+            return np.nan, "no zp"
+        return -2.5 * math.log10(count_rate) + float(zp), "ZP={:.4f}".format(float(zp))
+    if mag_method == "header_zp":
+        for kw in HEADER_ZP_KEYS:
+            if kw in header:
+                zp = float(header[kw])
+                return -2.5 * math.log10(count_rate) + zp, "{}={:.4f}".format(kw, zp)
+        return np.nan, "no zero-point keyword in the header"
+    raise ValueError("unknown mag_method '{}'".format(mag_method))
+
+
+def cutout_bounds(wcs, shape, ra, dec, size_arcsec):
+    """(x0, x1, y0, y1) of a ~``size_arcsec`` window around (ra, dec), clipped to the image
+    (run_multiband_photometry_v4.py:263-280)."""
+    half = int(size_arcsec / 2.0 / pixel_scale_arcsec(wcs)) + CUTOUT_PAD_PIX
+    gx, gy = wcs.world_to_pixel_values(ra, dec)
+    gx, gy = int(float(gx)), int(float(gy))
+    ny, nx = shape
+    x0, x1 = max(0, gx - half), min(nx, gx + half)
+    y0, y1 = max(0, gy - half), min(ny, gy + half)
+    if x0 >= x1 or y0 >= y1:
+        raise ValueError("({}, {}) is outside the image".format(ra, dec))
+    return x0, x1, y0, y1
+
+
+def segment_photometry(data, header, wcs, seg_data, seg_wcs, seg_id, ra, dec, size_arcsec,
+                       flux_method, mag_method, zp=None, clip_sigma=2.5, bkg_seed=BKG_SEED):
+    """Background-subtracted segment photometry of one band.
+
+    ``wcs`` places this band on the segmentation map's sky frame (pass the
+    astrometry-corrected WCS). Returns a dict with the count rate and its error, the AB
+    magnitude, the background, and the cutout (``cut``, ``mask``, ``bkg_mask``) for plots.
+    """
+    x0, x1, y0, y1 = cutout_bounds(wcs, data.shape, ra, dec, size_arcsec)
+    cut = data[y0:y1, x0:x1]
+    cut_wcs = wcs[y0:y1, x0:x1]
+    seg_cut = reproject_segmap(seg_data, seg_wcs, cut_wcs, cut.shape)
+    notes = []
+    bkg_pix = cut[seg_cut == 0]
+    if bkg_pix.size > MIN_BKG_PIX:
+        med, std = bkg_stats(bkg_pix, clip_sigma, seed=bkg_seed)
+    else:
+        med, std = bkg_stats(data, clip_sigma, seed=bkg_seed)
+        notes.append("background from the whole image")
+    mask = seg_cut == seg_id
+    npix = int(mask.sum())
+    conv = count_rate_factor(header, flux_method)
+    cr = float(np.nansum(cut[mask] - med) * conv)
+    mag, info = ab_mag(cr, header, mag_method, zp)
+    if cr > 0 and std > 0 and npix > 0:
+        cr_err = std * conv * math.sqrt(npix)
+        mag_err = 2.5 / np.log(10.0) * cr_err / cr
+    else:
+        cr_err, mag_err = np.nan, np.nan
+    return {"flux": cr, "flux_err": cr_err, "mag_ab": mag, "mag_ab_err": mag_err,
+            "npix": npix, "bkg_per_pix": med, "bkg_std": std, "conv": conv,
+            "note": "; ".join([info] + notes), "cut": cut, "cut_wcs": cut_wcs,
+            "mask": mask, "bkg_mask": seg_cut == 0, "bounds": (x0, x1, y0, y1)}
+
+
+def galactic_extinction(band, source, catalog_a=None):
+    """(A_lambda, provenance) of a band.
+
+    ``source`` 'catalog': the band's ``a_lambda`` if given, else CUBS_allspec A_<reddening_key>
+    (``catalog_a`` maps the key to the value); 'table': ``a_lambda`` is required.
+    """
+    if band.a_lambda is not None:
+        return float(band.a_lambda), ("table" if source == "table" else "config")
+    if source == "table":
+        raise ValueError("band '{}': reddening.source 'table' needs a_lambda".format(band.key))
+    key = band.reddening_key
+    if key is None:
+        raise ValueError("band '{}': set reddening_key (CUBS_allspec A_<key>) or a_lambda".format(
+            band.key))
+    if catalog_a is None or key not in catalog_a:
+        raise ValueError("band '{}': CUBS_allspec has no A_{} (have {})".format(
+            band.key, key, sorted(catalog_a or {})))
+    return float(catalog_a[key]), "catalog A_{}".format(key)
+
+
+def emission_line_correction(filt, wave_obs, ew_obs, ew_err=None, norm="photon"):
+    """(correction [mag], its error, EW summed over lines in the band) for one filter.
+
+    corr = 2.5 log10(1 + ratio) is added to the magnitude to remove the line flux, with
+    ratio the lines' share of the band-averaged photon-counting flux relative to the
+    continuum:
+
+    photon  ratio = sum(EW lam T(lam)) / int T lam dlam -- exact for a continuum flat in
+            f_lambda across the band, for any throughput normalisation.
+    legacy  ratio = sum(EW T(lam)) / (int T / max T), emission_line_correct_photometry.py:
+            51-83. Right only for a peak-normalised curve; too small by a factor max T
+            otherwise (0.44 for the ACS F814W total throughput).
+
+    ``ew_obs`` are observed-frame EWs; ``ew_err`` (symmetrised) propagates linearly.
+    """
+    wave_obs = np.asarray(wave_obs, dtype=float)
+    ew_obs = np.asarray(ew_obs, dtype=float)
+    t = filt.at(wave_obs)
+    in_band = t > 0
+    if not in_band.any():
+        return 0.0, 0.0, 0.0
+    if norm == "photon":
+        weight = t * wave_obs / float(_trapz(filt.trans * filt.wave, filt.wave))
+    elif norm == "legacy":
+        weight = t / filt.width
+    else:
+        raise ValueError("emline_norm must be 'photon' or 'legacy' (got {!r})".format(norm))
+    ratio = float(np.sum(ew_obs[in_band] * weight[in_band]))
+    ew_in_band = float(np.sum(ew_obs[in_band]))
+    if ratio <= -1:
+        return 0.0, 0.0, ew_in_band
+    corr = 2.5 * np.log10(1.0 + ratio)
+    corr_err = 0.0
+    if ew_err is not None:
+        ew_err = np.asarray(ew_err, dtype=float)
+        deriv = 2.5 / (np.log(10.0) * (1.0 + ratio))
+        corr_err = deriv * float(np.sqrt(np.sum((ew_err[in_band] * weight[in_band]) ** 2)))
+    return float(corr), float(corr_err), ew_in_band

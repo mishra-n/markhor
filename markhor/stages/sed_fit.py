@@ -1,0 +1,168 @@
+"""sed_fit: bagpipes (MultiNest) fit of the corrected photometry and the MUSE spectrum.
+
+Writes pipes/posterior/<name>.h5 (galaxy ID = target name, run "."), fit_settings.json
+and sed_fit.pdf. The data preparation is markhor.sed.fit, which sed_products reuses to
+rebuild exactly the same galaxy.
+
+A rerun starts from an empty pipes/ tree: bagpipes would otherwise reload an existing .h5
+instead of fitting, and MultiNest would resume from leftover chain files.
+"""
+
+import shutil
+import time
+
+import numpy as np
+
+from markhor.sed import fit as sedfit
+from markhor.sed.calib import calib_factor
+from markhor.sed.products import bin_spectrum
+
+
+def run(ctx):
+    cfg = ctx.cfg
+    bp = cfg.bagpipes
+    log = ctx.log
+
+    phot_csv = ctx.require("phot_correct", "table")
+    spec_fits = ctx.require("spectrum", "spectrum") if bp.use_spectrum else None
+    settings = sedfit.settings_from_config(cfg, phot_csv, spec_fits)
+    if spec_fits is not None:
+        medium, from_header = sedfit.spectrum_medium(spec_fits, cfg.muse.wave_medium)
+        if not from_header:
+            log.warning("%s has no AIRORVAC; taking muse.wave_medium = %s", spec_fits, medium)
+        elif medium != cfg.muse.wave_medium:
+            log.warning("spectrum is in %s but muse.wave_medium is %s", medium, cfg.muse.wave_medium)
+    for key in ("redshift", "calib"):
+        if key in bp.fit_instructions:
+            log.warning("bagpipes.fit_instructions.%s is replaced by markhor's", key)
+    if spec_fits is None and "noise" in bp.fit_instructions:
+        log.warning("no spectrum is fitted, so the `noise` component only adds prior-only parameters")
+    if settings["seed"] < 0:
+        log.warning("bagpipes.seed < 0: MultiNest seeds from the clock, the fit is not reproducible")
+
+    spectrum, photometry, counts = sedfit.load_fit_data(settings)
+    settings["fit_instructions"] = sedfit.fit_instructions_from_config(cfg)
+    settings = sedfit.describe_data(settings, spectrum, photometry)
+    log.info("bands %s", ", ".join(settings["bands"]))
+    if spectrum is not None:
+        log.info("spectrum: %d pixels fitted, %.2f-%.2f A vacuum; dropped %s", counts["kept"],
+                 settings["spec_domain"][0], settings["spec_domain"][1],
+                 ", ".join("{} {}".format(k, v) for k, v in counts.items() if k != "kept"))
+
+    pipes = ctx.product("pipes")
+    if pipes.exists():
+        shutil.rmtree(str(ctx.layout.check_writable(pipes)))
+    ctx.write_json("settings", settings)
+
+    import bagpipes
+    t0 = time.time()
+    with sedfit.bagpipes_workdir(ctx.stage_dir):
+        galaxy = sedfit.make_galaxy(settings, spectrum, photometry)
+        np.random.seed(settings["seed"])
+        fit = bagpipes.fit(galaxy, settings["fit_instructions"])
+        with sedfit.seeded_multinest(settings["seed"]):
+            fit.fit(verbose=False, n_live=settings["n_live"], sampler="multinest")
+    seconds = time.time() - t0
+    if not ctx.product("posterior").exists():
+        raise RuntimeError("bagpipes wrote no posterior at {}".format(ctx.product("posterior")))
+
+    samples = np.asarray(fit.results["samples2d"])
+    params = list(fit.fitted_model.params)
+    plot_fit(fit, settings, ctx.product("plot_fit"))
+    return {
+        "n_live": settings["n_live"],
+        "seed": settings["seed"],
+        "n_samples": int(samples.shape[0]),
+        "lnz": float(fit.results["lnz"]),
+        "lnz_err": float(fit.results["lnz_err"]),
+        "n_spec_pixels": settings["n_spec_pixels"],
+        "spec_domain": settings["spec_domain"],
+        "fit_seconds": round(seconds, 1),
+        "median": {p: float(v) for p, v in zip(params, np.median(samples, axis=0))},
+    }
+
+
+def plot_fit(fit, settings, path):
+    """Diagnostics: data vs the max-likelihood model, the calibration, 1-D marginals."""
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    samples = np.asarray(fit.results["samples2d"])
+    params = list(fit.fitted_model.params)
+    best = samples[int(np.argmax(fit.results["lnlike"]))]
+    fm = fit.fitted_model
+    fm.lnlike(best)
+    mg = fm.model_galaxy
+    z = float(settings["z"])
+    galaxy = fit.galaxy
+    has_spec = galaxy.spectrum_exists
+
+    with plt.rc_context({"font.size": 9, "text.usetex": False}), PdfPages(str(path)) as pdf:
+        n_rows = 3 if has_spec else 1
+        fig, axes = plt.subplots(n_rows, 1, figsize=(8.5, 3.2 * n_rows), squeeze=False)
+        axes = axes[:, 0]
+        ax = axes[0]
+        obs = mg.wavelengths * (1.0 + z)
+        phot = galaxy.photometry
+        sel = (obs > 0.8 * phot[:, 0].min()) & (obs < 1.2 * phot[:, 0].max())
+        ax.plot(obs[sel], mg.spectrum_full[sel], color="0.6", lw=0.8, label="max-likelihood model")
+        ax.errorbar(phot[:, 0], phot[:, 1], yerr=phot[:, 2], fmt="o", color="k", ms=4,
+                    label="photometry")
+        ax.plot(phot[:, 0], mg.photometry, "s", mfc="none", mec="C3", ms=7, label="model photometry")
+        for x, y, b in zip(phot[:, 0], phot[:, 1], settings["bands"]):
+            ax.annotate(b, (x, y), textcoords="offset points", xytext=(4, 6), fontsize=7)
+        ax.set_xscale("log")
+        ax.set_ylim(0, 1.5 * np.max(phot[:, 1] + phot[:, 2]))
+        ax.set_xlabel("observed wavelength [A]")
+        ax.set_ylabel("f_lambda [erg/s/cm2/A]")
+        ax.set_title("{}: bagpipes fit, n_live={}, {} samples".format(
+            settings["name"], settings["n_live"], samples.shape[0]))
+        ax.legend(fontsize=7, frameon=False)
+
+        if has_spec:
+            wave, flux, err = galaxy.spectrum[:, 0], galaxy.spectrum[:, 1], galaxy.spectrum[:, 2]
+            model = mg.spectrum[:, 1] / fm.calib.model
+            ax = axes[1]
+            # break the lines across masked stretches
+            gaps = np.nonzero(np.diff(wave) > 3 * np.median(np.diff(wave)))[0] + 1
+            ax.plot(np.insert(wave, gaps, np.nan), np.insert(flux, gaps, np.nan), color="0.7",
+                    lw=0.4, label="fitted MUSE pixels")
+            bw, bf, _ = bin_spectrum(wave, flux, err, 50.0)
+            ax.plot(bw, bf, "o", color="k", ms=2.5, label="50 A inverse-variance bins")
+            ax.plot(np.insert(wave, gaps, np.nan), np.insert(model, gaps, np.nan), color="C3",
+                    lw=0.8, label="model / calib")
+            good = np.isfinite(bf)
+            lo, hi = np.min(bf[good]), np.max(bf[good])
+            ax.set_ylim(lo - 0.5 * (hi - lo), hi + 0.5 * (hi - lo))
+            ax.set_xlabel("vacuum wavelength [A]")
+            ax.set_ylabel("f_lambda (uncalibrated)")
+            ax.legend(fontsize=7, frameon=False)
+            ax = axes[2]
+            cols = [params.index("calib:{}".format(k)) for k in range(settings["calib_order"] + 1)]
+            cal = calib_factor(samples[:, cols], settings["spec_domain"], wave)
+            p16, p50, p84 = np.percentile(cal, [16, 50, 84], axis=0)
+            ax.fill_between(wave, p16, p84, color="C1", alpha=0.3, lw=0)
+            ax.plot(wave, p50, color="C1", label="calib (posterior median, 16-84%)")
+            ax.plot(wave, fm.calib.model, color="C3", lw=0.8, ls="--", label="max likelihood")
+            ax.set_xlabel("vacuum wavelength [A]")
+            ax.set_ylabel("data x calib = model")
+            ax.legend(fontsize=7, frameon=False)
+        fig.tight_layout()
+        pdf.savefig(fig)
+        plt.close(fig)
+
+        n = len(params)
+        ncol = 4
+        nrow = int(np.ceil(n / float(ncol)))
+        fig, axes = plt.subplots(nrow, ncol, figsize=(8.5, 2.0 * nrow), squeeze=False)
+        for i, ax in enumerate(axes.ravel()):
+            if i >= n:
+                ax.axis("off")
+                continue
+            ax.hist(samples[:, i], bins=40, color="0.4", histtype="stepfilled")
+            ax.axvline(best[i], color="C3", lw=0.8)
+            ax.set_xlabel(params[i], fontsize=8)
+            ax.set_yticks([])
+        fig.tight_layout()
+        pdf.savefig(fig)
+        plt.close(fig)

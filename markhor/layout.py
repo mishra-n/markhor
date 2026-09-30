@@ -1,0 +1,119 @@
+"""Output layout: <output_root>/<target>/<stage>/<product>.
+
+Every file a stage writes is declared here, so producers and consumers agree on names
+and nothing is ever written outside the target's run directory. Paths inside the
+read-only roots of settings.yaml (the CUBS_dwarfs data and reference products) are
+refused.
+
+Kept importable under Python 3.7.
+"""
+
+from pathlib import Path
+
+# stage -> {product key: filename}. `{name}` expands to the target name.
+PRODUCTS = {
+    "astrometry": {
+        "offsets": "offsets.json",
+        "sources": "sources.csv",
+        "plot": "offsets.pdf",
+    },
+    "photometry": {
+        "table": "phot_raw.csv",
+        "plot": "phot_diagnostic.pdf",
+    },
+    "spectrum": {
+        "spectrum": "spectrum_1d.fits",
+        "plot": "contamination.pdf",
+        "masks_plot": "contamination_masks.pdf",
+    },
+    "linefit": {
+        "chain": "chain.npz",
+        "ews": "ews.csv",
+        "summary": "linefit_summary.json",
+        "plot": "linefit.pdf",
+        "corner": "corner.pdf",
+    },
+    "phot_correct": {
+        "table": "phot_bagpipes.csv",
+        "peg_check": "peg_check.json",
+    },
+    "sed_fit": {
+        "settings": "fit_settings.json",
+        "pipes": "pipes",                      # bagpipes working tree (posterior/, plots/, ...)
+        "posterior": "pipes/posterior/{name}.h5",
+        "plot_fit": "sed_fit.pdf",
+    },
+    "sed_products": {
+        "summary": "sed_summary.json",
+        "panel": "sed_panel.npz",
+        "calib": "calib_samples.npz",
+        "posteriors": "sed_posteriors.npz",
+    },
+    "calib_lines": {
+        "table": "line_fluxes.csv",
+        "posteriors": "line_posteriors.npz",
+    },
+    "sfr": {
+        "summary": "sfr.json",
+    },
+    "environment": {
+        "data": "environment.npz",
+        "plot": "environment.pdf",
+    },
+    "figure": {
+        "summary": "{name}_summary.pdf",
+    },
+}
+
+MANIFEST_NAME = "manifest.json"
+LOG_NAME = "stage.log"
+
+
+class LayoutError(RuntimeError):
+    pass
+
+
+class Layout(object):
+    def __init__(self, cfg, settings):
+        self.name = cfg.name
+        self.root = settings.output_root / self.name
+        self.read_only_roots = settings.read_only_roots
+        self._guard(self.root)
+
+    def _guard(self, path):
+        path = Path(path).resolve()
+        for ro in self.read_only_roots:
+            if path == ro or ro in path.parents:
+                raise LayoutError(
+                    "refusing to write to {} -- it is inside the read-only root {} "
+                    "(settings.yaml: read_only_roots)".format(path, ro))
+        return path
+
+    def stage_dir(self, stage, create=True):
+        if stage not in PRODUCTS:
+            raise LayoutError("unknown stage '{}'".format(stage))
+        d = self._guard(self.root / stage)
+        if create:
+            d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def product(self, stage, key, create_dir=True):
+        try:
+            filename = PRODUCTS[stage][key]
+        except KeyError:
+            raise LayoutError("stage '{}' declares no product '{}' (has {})".format(
+                stage, key, sorted(PRODUCTS.get(stage, {}))))
+        return self.stage_dir(stage, create=create_dir) / filename.format(name=self.name)
+
+    def manifest(self, stage, create_dir=True):
+        return self.stage_dir(stage, create=create_dir) / MANIFEST_NAME
+
+    def log(self, stage):
+        return self.stage_dir(stage) / LOG_NAME
+
+    def check_writable(self, path):
+        """Raise unless ``path`` is inside this target's run directory."""
+        path = self._guard(path)
+        if self.root.resolve() not in path.parents and path != self.root.resolve():
+            raise LayoutError("{} is outside the run directory {}".format(path, self.root))
+        return path

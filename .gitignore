@@ -1,0 +1,7 @@
+# run products and snapshots (large, regenerable)
+runs/
+runs_baseline/
+# python / tooling caches
+__pycache__/
+*.pyc
+.pytest_cache/

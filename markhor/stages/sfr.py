@@ -1,0 +1,258 @@
+"""sfr: line SFR (auto recipe and dust correction) and the offset from the main sequence.
+
+Recipe (cfg.sfr.recipe): Halpha if it is among the calibrated lines, else Hbeta
+(markhor.sfr for the conversions).
+
+Dust (cfg.sfr.dust), applied per draw of calib_lines/line_posteriors.npz:
+  balmer  E(B-V) from the recipe line and a second, untied Balmer line among
+          cfg.sfr.decrement_lines (Halpha when the recipe is Hbeta, else Hbeta, then Hgamma,
+          then Hdelta; Hdelta is left out by default), against the Case B ratios
+          of markhor.lines.CASE_B. A_V,gas = 4.05 E(B-V), floored at 0 per draw: a decrement
+          below Case B is noise, not negative attenuation (Boogaard et al. 2018 set negative
+          optical depths to zero the same way).
+  sed     A_V of the bagpipes fit. bagpipes attenuates nebular lines with eta x A_V on the
+          same Calzetti curve as the stars (eta = 1 unless the dust fit_instructions set it),
+          so A_V,gas = eta A_V,SED.
+  none    no correction (what the pre-markhor analysis did).
+  auto    balmer if the second line has S/N >= cfg.sfr.min_snr_decrement, else sed.
+
+bagpipes quantities (A_V, M*) are taken per draw from the posterior sample whose calibration
+the draw used (line_posteriors.npz calib_index), when sed_posteriors.npz has one row per
+calibration sample. Otherwise they are drawn independently (seeded), or from a two-piece
+normal through the sed_summary.json percentiles.
+
+cfg.sfr.extra_scatter_dex is added in quadrature to both sides of the line SFR and of its
+main-sequence offset.
+"""
+
+import numpy as np
+
+from markhor import sfr as S
+from markhor.lines import rest_wavelength
+
+AV_KEYS = ("av", "Av", "dust:Av")
+LOGM_KEYS = ("logmstar", "stellar_mass")
+LOGSFR_KEYS = ("logsfr",)
+
+
+def _first_key(d, keys):
+    for k in keys:
+        if d is not None and k in d:
+            return k
+    return None
+
+
+class SedDraws(object):
+    """Per-draw bagpipes quantities aligned with the line draws.
+
+    Every quantity uses the same posterior-sample index per draw: the calibration sample of
+    the draw when sed_posteriors.npz has one row per calibration sample, else one seeded
+    random index array. A quantity missing from sed_posteriors.npz is drawn from a two-piece
+    normal through its sed_summary.json percentiles.
+    """
+
+    def __init__(self, summary, posteriors, calib_index, n_calib, n_draws, rng, log):
+        self.summary = summary
+        self.n = n_draws
+        self.pairing = {}
+        self._post = posteriors or {}
+        self._rng = rng
+        self._log = log
+        self._index = None
+        self._mode = None
+        used = [_first_key(self._post, keys) for keys in (AV_KEYS, LOGM_KEYS, LOGSFR_KEYS)]
+        self._post = {k: np.asarray(self._post[k], dtype=float).ravel() for k in used if k}
+        sizes = sorted({v.size for v in self._post.values()})
+        if len(sizes) > 1:
+            log.warning("sed_posteriors.npz %s differ in length %s; using sed_summary.json",
+                        sorted(self._post), sizes)
+            self._post = {}
+        elif sizes:
+            if calib_index is not None and sizes[0] == n_calib:
+                self._index, self._mode = np.asarray(calib_index), "calib_index"
+            else:
+                self._index, self._mode = rng.integers(0, sizes[0], size=n_draws), "independent"
+                log.info("sed_posteriors.npz has %d rows, calib_samples.npz %s: SED quantities "
+                         "are drawn independently of the calibration", sizes[0], n_calib)
+
+    def get(self, name, keys):
+        key = _first_key(self._post, keys)
+        if key is not None:
+            self.pairing[name] = self._mode
+            return self._post[key][self._index]
+        p = self.summary.get(name)
+        if isinstance(p, dict) and all(k in p for k in ("p16", "p50", "p84")):
+            self.pairing[name] = "summary"
+            return S.split_normal_draws(p, self.n, self._rng)
+        self.pairing[name] = None
+        return None
+
+
+def dust_correction(method, recipe_line, lines, flux, sed, cfg_sfr, tied_to, eta, log):
+    """(A_V,gas per draw, dust record for sfr.json)."""
+    if method not in ("auto", "balmer", "sed", "none"):
+        raise ValueError("sfr.dust must be auto, balmer, sed or none (got {!r})".format(method))
+    requested = method
+    allowed = list(cfg_sfr.decrement_lines or [])
+    snrs = {name: float(S.snr(flux[:, lines.index(name)]))
+            for name in S.decrement_candidates(recipe_line, lines, tied_to) if name in allowed}
+    second = None
+    if method in ("auto", "balmer"):
+        good = [n for n, v in snrs.items() if v >= cfg_sfr.min_snr_decrement]
+        if good:
+            second = good[0]
+        elif method == "balmer" and snrs:
+            second = list(snrs)[0]
+            log.warning("sfr.dust balmer: %s has S/N %.1f < %.1f, used anyway",
+                        second, snrs[second], cfg_sfr.min_snr_decrement)
+        elif method == "balmer":
+            raise ValueError("sfr.dust balmer needs a second, untied Balmer line besides {} "
+                             "(lines: {})".format(recipe_line, lines))
+    av_sed = None
+    if method in ("auto", "sed") and second is None:
+        av_sed = sed.get("av", AV_KEYS)
+        if av_sed is None and method == "sed":
+            raise ValueError("sfr.dust sed: sed_products has no A_V")
+    if method == "auto":
+        method = "balmer" if second else ("sed" if av_sed is not None else "none")
+        if method == "none":
+            log.warning("sfr.dust auto: no Balmer decrement and no SED A_V; no dust correction")
+
+    record = {"method": method, "requested": requested, "law": "calzetti",
+              "r_v": S.R_V_CALZETTI, "av_gas": None, "decrement": None,
+              "snr_candidates": snrs, "min_snr_decrement": float(cfg_sfr.min_snr_decrement),
+              "decrement_lines": allowed}
+    if method == "none":
+        return np.zeros(flux.shape[0]), record
+    if method == "sed":
+        av = np.clip(np.asarray(av_sed, dtype=float), 0.0, None) * eta
+        record["av_gas"] = S.pct(av)
+        record["av_sed_pairing"] = sed.pairing.get("av")
+        record["eta"] = eta
+        record["assumption"] = ("bagpipes attenuates nebular lines by eta x A_V on the stellar "
+                                "Calzetti curve, so A_V,gas = eta x A_V,SED (eta = {})".format(eta))
+        return av, record
+    ebv, ratio = S.ebv_from_decrement(flux[:, lines.index(recipe_line)],
+                                      flux[:, lines.index(second)], recipe_line, second)
+    av_raw = S.R_V_CALZETTI * ebv
+    finite = np.isfinite(av_raw)
+    av = np.where(finite, np.clip(av_raw, 0.0, None), np.nan)
+    red, blue = sorted([recipe_line, second], key=rest_wavelength, reverse=True)
+    record["av_gas"] = S.pct(av)
+    record["decrement"] = {
+        "lines": [red, blue], "snr": snrs[second],
+        "ratio_obs": S.pct(ratio), "ratio_case_b": S.case_b_ratio(red, blue),
+        "ebv_unfloored": S.pct(ebv), "av_unfloored": S.pct(av_raw),
+        "frac_floored": float(np.mean(av_raw[finite] < 0)) if finite.any() else None,
+        "frac_invalid": float(np.mean(~finite)),
+    }
+    return av, record
+
+
+def _bagpipes_eta(cfg, log):
+    """bagpipes' birth-cloud factor on A_V for the nebular lines (1 unless set)."""
+    dust = (cfg.raw["bagpipes"].get("fit_instructions") or {}).get("dust") or {}
+    eta = dust.get("eta", 1.0)
+    if isinstance(eta, (list, tuple)):
+        log.warning("bagpipes dust eta is fitted; the SED dust correction assumes eta = 1")
+        return 1.0
+    return float(eta)
+
+
+def run(ctx):
+    cfg = ctx.cfg
+    scfg = cfg.sfr
+    with np.load(str(ctx.require("calib_lines", "posteriors")), allow_pickle=False) as d:
+        post = {k: d[k] for k in d.files}
+    lines = [str(x) for x in post["lines"]]
+    flux = np.asarray(post["flux"], dtype=float)
+    loglum = np.asarray(post["loglum"], dtype=float)
+    n = flux.shape[0]
+    tied = [str(x) for x in post["tied_to"]] if "tied_to" in post else [""] * len(lines)
+    tied_to = dict(zip(lines, tied))
+
+    summary = ctx.read_json("sed_products", "summary")
+    posteriors = None
+    p = ctx.optional("sed_products", "posteriors")
+    if p is not None:
+        with np.load(str(p), allow_pickle=False) as d:
+            posteriors = {k: d[k] for k in d.files}
+    # A stream distinct from calib_lines' pairing draws (same config seed).
+    rng = np.random.default_rng([int(cfg.calib_lines.seed), 1])
+    sed = SedDraws(summary, posteriors, post.get("calib_index"),
+                   int(post["n_calib"]) if "n_calib" in post else None, n, rng, ctx.log)
+
+    line = S.choose_recipe(lines, scfg.recipe)
+    av, dust = dust_correction(scfg.dust, line, lines, flux, sed, scfg, tied_to,
+                               _bagpipes_eta(cfg, ctx.log), ctx.log)
+    a_line = S.line_attenuation(line, av)
+    dust["a_line"] = S.pct(a_line)
+    logl = loglum[:, lines.index(line)]
+    logsfr = S.log_sfr(logl, line, scfg.log_c_halpha, a_line)
+    logsfr_meas = S.pct(logsfr)
+    extra = float(scfg.extra_scatter_dex or 0.0)
+
+    ms = S.main_sequence_params(scfg.main_sequence)
+    logm = summary["logmstar"]
+    logsfr_ms, sigma = S.main_sequence(logm["p50"], cfg.z, scfg.main_sequence)
+    logm_draws = sed.get("logmstar", LOGM_KEYS)
+    if logm_draws is None:
+        logm_draws = np.full(n, logm["p50"])
+    ms_draws = S.main_sequence(logm_draws, cfg.z, scfg.main_sequence)[0]
+    delta = logsfr - ms_draws
+    logsfr_sed_draws = sed.get("logsfr", LOGSFR_KEYS)
+    if logsfr_sed_draws is not None and sed.pairing.get("logsfr") != "summary":
+        delta_sed = S.pct(logsfr_sed_draws - ms_draws)
+    else:
+        delta_sed = S.shift(summary.get("logsfr"), -logsfr_ms)
+
+    out = {
+        "recipe": line.lower(), "line": line,
+        "log_c": S.log_c_line(line, scfg.log_c_halpha),
+        "log_c_halpha": float(scfg.log_c_halpha),
+        "calibration": "Kennicutt & Evans 2012 (Kroupa IMF); lines other than Halpha via "
+                       "Case B ratios (markhor.lines.CASE_B)",
+        "dust": dust,
+        "loglum_line": S.pct(logl),
+        "loglum_line_corr": S.pct(logl + 0.4 * a_line),
+        "extra_scatter_dex": extra,
+        "logsfr_line_meas": logsfr_meas,
+        "logsfr_line": S.inflate(logsfr_meas, extra),
+        "logsfr_sed": summary.get("logsfr"),
+        "logmstar": logm,
+        "main_sequence": {
+            "relation": scfg.main_sequence,
+            "coefficients": {k: ms[k] for k in ("a", "b", "c", "logm0", "z0")},
+            "form": "log SFR = a (log M* - logm0) + b + c log10((1 + z) / (1 + z0))",
+            "sigma": sigma, "imf": ms["imf"], "reference": ms["reference"],
+            "imf_note": "not converted: the line SFR (Kennicutt & Evans 2012) and the bagpipes "
+                        "masses assume a Kroupa IMF, ~0.03-0.04 dex above Chabrier",
+            "z": cfg.z, "logmstar": logm["p50"], "logsfr_ms": logsfr_ms,
+            "delta_ms": S.inflate(S.pct(delta), extra),
+            "delta_ms_sed": delta_sed,
+        },
+        "n_draws": int(n),
+        "sed_pairing": sed.pairing,
+    }
+    ctx.write_json("summary", out)
+
+    ctx.log.info("recipe %s, dust %s (requested %s), A_V,gas %s", line, dust["method"],
+                 dust["requested"], _fmt(dust["av_gas"]))
+    ctx.log.info("log L(%s) %s -> log SFR %s (%s with %.2f dex extra scatter)", line,
+                 _fmt(out["loglum_line"]), _fmt(logsfr_meas), _fmt(out["logsfr_line"]), extra)
+    ctx.log.info("SED: log M* %s, log SFR %s", _fmt(logm), _fmt(out["logsfr_sed"]))
+    ctx.log.info("%s at log M* = %.2f, z = %.4f: log SFR_MS = %.3f (sigma %.2f); "
+                 "delta_MS line %s, SED %s", scfg.main_sequence, logm["p50"], cfg.z, logsfr_ms,
+                 sigma, _fmt(out["main_sequence"]["delta_ms"]), _fmt(delta_sed))
+    return {
+        "line": line, "dust": dust["method"],
+        "av_gas": dust["av_gas"], "logsfr_line": out["logsfr_line"],
+        "logsfr_sed": out["logsfr_sed"], "logmstar": logm,
+        "logsfr_ms": logsfr_ms, "delta_ms": out["main_sequence"]["delta_ms"],
+    }
+
+
+def _fmt(p):
+    if p is None:
+        return "n/a"
+    return "{:.3f} (+{:.3f}/-{:.3f})".format(p["p50"], p["p84"] - p["p50"], p["p50"] - p["p16"])

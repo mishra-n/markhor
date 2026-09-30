@@ -1,0 +1,142 @@
+"""The stage DAG: order, environment, dependencies, config sections and external inputs.
+
+Shared by the runner (fitting env) and the per-stage entry point (either env), so it is
+kept importable under Python 3.7.
+"""
+
+from collections import OrderedDict
+
+
+class Stage(object):
+    def __init__(self, name, env, deps, config_keys, summary, code=()):
+        self.name = name
+        self.env = env
+        self.deps = list(deps)
+        self.config_keys = list(config_keys)
+        self.summary = summary
+        # Modules (globs relative to markhor/) whose source is hashed into the manifest,
+        # besides stages/<name>.py, <name>.py and <name>/.
+        self.code = list(code)
+
+    @property
+    def module(self):
+        return "markhor.stages." + self.name
+
+
+STAGES = OrderedDict((s.name, s) for s in [
+    Stage("astrometry", "fitting", [],
+          ["target", "paths", "bands", "astrometry", "muse.cube"],
+          "per-band WCS offsets relative to the reference band", ["imaging.py"]),
+    Stage("photometry", "fitting", ["astrometry"],
+          ["target", "paths", "bands", "segmap", "reddening", "cosmology",
+           "photometry.apply_astrometry", "photometry.cutout_kpc", "photometry.bkg_clip_sigma",
+           "photometry.bkg_seed"],
+          "SExtractor-segment photometry in every band, dereddened",
+          ["imaging.py", "filters.py", "catalog.py"]),
+    Stage("spectrum", "fitting", ["astrometry"],
+          ["target", "paths", "muse", "segmap", "spectrum", "cosmology"],
+          "segment-summed MUSE spectrum, annulus contamination subtracted",
+          ["extract.py", "imaging.py"]),
+    Stage("linefit", "fitting", ["spectrum"],
+          ["target.z", "muse", "lines"],
+          "emission-line MCMC fit, EWs", ["lines.py"]),
+    Stage("phot_correct", "fitting", ["photometry", "linefit"],
+          ["target.z", "bands", "photometry.emline_correction", "photometry.emline_norm",
+           "photometry.peg"],
+          "emission-line correction, template peg check, F814W peg",
+          ["photometry.py", "peg_check.py", "filters.py"]),
+    Stage("sed_fit", "bagpipes", ["phot_correct", "spectrum"],
+          ["target", "bands", "muse", "lines.sky_lines",
+           "bagpipes.use_spectrum", "bagpipes.wave_range", "bagpipes.err_scale",
+           "bagpipes.mask_half_width", "bagpipes.sky_half_width", "bagpipes.n_live",
+           "bagpipes.seed", "bagpipes.calib", "bagpipes.fit_instructions"],
+          "bagpipes fit to photometry + MUSE spectrum", ["sed/*.py", "lines.py", "filters.py"]),
+    Stage("sed_products", "bagpipes", ["sed_fit"],
+          ["cosmology", "bagpipes.sfr_timescale_myr", "bagpipes.bin_width", "bagpipes.n_posterior"],
+          "posterior summaries, SED panel arrays, calibration samples", ["sed/*.py"]),
+    Stage("calib_lines", "fitting", ["linefit", "sed_products"],
+          ["target.z", "cosmology", "calib_lines", "muse.wave_medium"],
+          "emission lines x spectrophotometric calibration posterior", ["sed/calib.py", "lines.py"]),
+    Stage("sfr", "fitting", ["calib_lines", "sed_products"],
+          ["target.z", "sfr", "calib_lines", "bagpipes.fit_instructions"],
+          "line SFR (auto recipe + dust) and main-sequence offset", ["sfr.py", "lines.py"]),
+    Stage("environment", "fitting", ["sed_products"],
+          ["target", "environment", "cosmology"],
+          "neighbours within dv and radius, masses, virial radii", ["catalog.py"]),
+    Stage("figure", "fitting",
+          ["astrometry", "spectrum", "linefit", "sed_products", "sfr", "environment"],
+          ["target", "bands", "figure", "cosmology", "astrometry.reference", "muse.wave_medium",
+           "environment.panel_half_width_kpc", "environment.colorbar_dv_kms"],
+          "the combined summary figure", ["plots/*.py", "imaging.py", "sfr.py", "environment.py",
+                                          "linefit/*.py"]),
+])
+
+
+def get_stage(name):
+    try:
+        return STAGES[name]
+    except KeyError:
+        raise KeyError("unknown stage '{}' (stages: {})".format(name, ", ".join(STAGES)))
+
+
+def upstream_closure(names):
+    """``names`` plus every stage they depend on, in DAG order."""
+    need = set()
+    stack = list(names)
+    while stack:
+        n = stack.pop()
+        if n in need:
+            continue
+        need.add(n)
+        stack.extend(get_stage(n).deps)
+    return [n for n in STAGES if n in need]
+
+
+def downstream_closure(names):
+    out = set(names)
+    changed = True
+    while changed:
+        changed = False
+        for s in STAGES.values():
+            if s.name not in out and any(d in out for d in s.deps):
+                out.add(s.name)
+                changed = True
+    return [n for n in STAGES if n in out]
+
+
+def external_inputs(name, cfg, settings):
+    """Files outside the run directory that a stage reads (for freshness checks)."""
+    bands = cfg.bands_list
+    images = [b.image for b in bands]
+    curves = [b.filter_curve for b in bands]
+    catalogs = settings.get("catalogs") or {}
+    allspec = catalogs.get("allspec")
+    if name == "astrometry":
+        out = images + ([cfg.muse.cube] if cfg.astrometry.include_muse else [])
+    elif name == "photometry":
+        out = images + [cfg.segmap.file] + ([allspec] if cfg.reddening.source == "catalog" else [])
+    elif name == "spectrum":
+        out = [cfg.muse.cube, cfg.segmap.file]
+    elif name == "phot_correct":
+        out = curves
+    elif name == "sed_fit":
+        out = [cfg.band(k).filter_curve for k in cfg.sed_band_keys]
+    elif name == "environment":
+        out = [allspec, catalogs.get("masses")]
+    elif name == "figure":
+        out = images + curves
+    else:
+        out = []
+    return [p for p in out if p]
+
+
+def upstream_products(name, layout):
+    """Existing product files of the stage's dependencies (directories excluded)."""
+    from markhor.layout import PRODUCTS
+    out = []
+    for dep in get_stage(name).deps:
+        for key in sorted(PRODUCTS[dep]):
+            p = layout.product(dep, key, create_dir=False)
+            if p.is_file():
+                out.append(p)
+    return out
