@@ -8,9 +8,15 @@ main.py:107-127 (cube units -> cgs) and spectrometry/utils.py extract_muse_spect
 
 The cube is read in wavelength chunks, and only the rows the masks touch, so a
 several-GB cube costs a few hundred MB of memory.
+
+Spaxel validity (``valid_spaxels``, config ``muse.valid_spaxels``): off the exposure
+footprint the CUBS cubes carry finite, non-zero DATA (a near-constant residual) with
+STAT = 0, so a finite-DATA test alone keeps them. The AO notch is DATA = NaN, STAT = 0 on
+every spaxel.
 """
 
 import warnings
+from collections import OrderedDict
 
 import astropy.units as u
 import numpy as np
@@ -18,8 +24,16 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from astropy.wcs.utils import proj_plane_pixel_scales
 
+from markhor import lines
+
 FLAM = u.erg / u.s / u.cm ** 2 / u.AA
 FLAM_STR = "erg/s/cm2/Angstrom"
+
+VALID_SPAXEL_MODES = ("stat", "none")
+
+# Strong lines behind the spectrum stage's bkg_fraction_at_lines guard, used when the
+# spectrum covers them.
+GUARD_LINES = ("OII_3727", "Hbeta", "OIII_5008", "Halpha")
 
 
 # ---------------------------------------------------------------------------
@@ -52,27 +66,38 @@ def wave_axis(header):
     return wave
 
 
-class CubeInfo(object):
-    """Header-level description of a MUSE cube; no pixel data is read."""
+def cube_extensions(hdul, path="", require_stat=True):
+    """(data_ext, stat_ext) HDU indices: DATA (else the first 3-D HDU) and STAT (else the
+    next 3-D HDU). ``stat_ext`` is None for a cube without one unless ``require_stat``."""
+    cubes = [i for i, h in enumerate(hdul) if h.header.get("NAXIS", 0) == 3]
+    if not cubes:
+        raise ValueError("{} has no 3-D HDU".format(path))
+    names = [hdul[i].name for i in cubes]
+    data_ext = cubes[names.index("DATA")] if "DATA" in names else cubes[0]
+    if "STAT" in names:
+        return data_ext, cubes[names.index("STAT")]
+    rest = [i for i in cubes if i != data_ext]
+    if not rest and require_stat:
+        raise ValueError("{} has no variance (STAT) extension".format(path))
+    return data_ext, (rest[0] if rest else None)
 
-    def __init__(self, path):
+
+class CubeInfo(object):
+    """Header-level description of a MUSE cube; no pixel data is read.
+
+    ``require_stat=False`` accepts a cube without a variance extension (``stat_ext`` is
+    then None); the extraction needs one, ``valid_spaxels`` does not.
+    """
+
+    def __init__(self, path, require_stat=True):
         self.path = str(path)
+        stat_bunit = None
         with fits.open(self.path, memmap=True) as hdul:
-            cubes = [i for i, h in enumerate(hdul) if h.header.get("NAXIS", 0) == 3]
-            if not cubes:
-                raise ValueError("{} has no 3-D HDU".format(self.path))
-            names = [hdul[i].name for i in cubes]
-            self.data_ext = cubes[names.index("DATA")] if "DATA" in names else cubes[0]
-            if "STAT" in names:
-                self.stat_ext = cubes[names.index("STAT")]
-            else:
-                rest = [i for i in cubes if i != self.data_ext]
-                if not rest:
-                    raise ValueError("{} has no variance (STAT) extension".format(self.path))
-                self.stat_ext = rest[0]
+            self.data_ext, self.stat_ext = cube_extensions(hdul, self.path, require_stat)
             self.header = hdul[self.data_ext].header.copy()
             bunit = self.header.get("BUNIT") or hdul[0].header.get("BUNIT")
-            stat_bunit = hdul[self.stat_ext].header.get("BUNIT")
+            if self.stat_ext is not None:
+                stat_bunit = hdul[self.stat_ext].header.get("BUNIT")
         if not bunit:
             raise ValueError("{}: no BUNIT for the data".format(self.path))
         self.bunit = str(bunit)
@@ -108,6 +133,81 @@ def sky_to_pixel(wcs, ra, dec):
 # ---------------------------------------------------------------------------
 # spaxel masks
 # ---------------------------------------------------------------------------
+
+def valid_spaxels_mode(cfg):
+    """``muse.valid_spaxels`` as 'stat' or 'none' (a YAML null or false counts as 'none')."""
+    mode = cfg.muse.get("valid_spaxels", "stat")
+    if mode is None or mode is False:
+        return "none"
+    mode = str(mode).strip().lower()
+    if mode not in VALID_SPAXEL_MODES:
+        raise ValueError("muse.valid_spaxels must be one of {}, not {!r}".format(
+            "|".join(VALID_SPAXEL_MODES), mode))
+    return mode
+
+
+def valid_spaxels(cube, n_planes=16, min_frac=0.5, log=None, return_info=False):
+    """Boolean (ny, nx) map of the spaxels that hold usable data.
+
+    ``cube`` is a CubeInfo or a path. ``n_planes`` evenly spaced wavelength planes (the
+    centres of equal segments of the wavelength axis) of DATA and STAT are read one at a
+    time through ``.section``, so memory stays at a few planes.
+
+    - A plane is skipped when its fraction of finite DATA is below ``min_frac`` of the
+      best sampled plane's: the AO notch, NaN on every spaxel. (With footprints that fill
+      the grid, as in the CUBS cubes, that is an absolute finite fraction < ``min_frac``.)
+    - A spaxel is valid when DATA is finite and STAT is finite and > 0 on at least
+      ``min_frac`` of the planes used. Without a STAT extension: when DATA is finite.
+    - If no sampled plane has finite data, no spaxel is valid.
+
+    ``return_info=True`` also returns a dict with the sampled ``planes``, their
+    ``finite_frac``, the ``used`` flags and ``n_used``.
+    """
+    if isinstance(cube, CubeInfo):
+        path, data_ext, stat_ext = cube.path, cube.data_ext, cube.stat_ext
+    else:
+        path = str(cube)
+        with fits.open(path, memmap=True) as hdul:
+            data_ext, stat_ext = cube_extensions(hdul, path, require_stat=False)
+    with fits.open(path, memmap=False) as hdul:           # sections are read on demand
+        nw, ny, nx = hdul[data_ext].shape
+        if stat_ext is not None and tuple(hdul[stat_ext].shape) != (nw, ny, nx):
+            raise ValueError("{}: STAT shape {} differs from DATA {}".format(
+                path, hdul[stat_ext].shape, (nw, ny, nx)))
+        dsec = hdul[data_ext].section
+        ssec = hdul[stat_ext].section if stat_ext is not None else None
+        n = max(1, min(int(n_planes), nw))
+        planes = np.unique(((np.arange(n) + 0.5) * nw / float(n)).astype(int))
+        finite_frac = np.zeros(planes.size)
+        good = np.zeros((planes.size, ny, nx), dtype=bool)
+        for i, k in enumerate(planes):
+            ok = np.isfinite(np.asarray(dsec[int(k)]))
+            finite_frac[i] = ok.mean()
+            if ssec is not None:
+                stat = np.asarray(ssec[int(k)])
+                with np.errstate(invalid="ignore"):
+                    ok &= np.isfinite(stat) & (stat > 0)
+            good[i] = ok
+    best = float(finite_frac.max())
+    used = (finite_frac > 0) & (finite_frac >= min_frac * best)
+    n_used = int(used.sum())
+    if n_used:
+        valid = good[used].sum(axis=0) >= min_frac * n_used
+    else:
+        valid = np.zeros((ny, nx), dtype=bool)
+    if log is not None:
+        if not n_used:
+            log.warning("valid spaxels: none of the %d sampled planes of %s has finite DATA",
+                        planes.size, path)
+        log.info("valid spaxels: %d of %d (%s; %d of %d sampled planes used, %d skipped as "
+                 "blank)", int(valid.sum()), ny * nx,
+                 "DATA finite, STAT > 0" if stat_ext is not None else "DATA finite; no STAT",
+                 n_used, planes.size, planes.size - n_used)
+    if return_info:
+        return valid, {"planes": planes, "finite_frac": finite_frac, "used": used,
+                       "n_used": n_used}
+    return valid
+
 
 def annulus_mask(shape, cx, cy, pix_arcsec, inner_arcsec, outer_arcsec):
     """inner < r <= outer around the (fractional) pixel centre (contamination.py:142-143)."""
@@ -173,6 +273,8 @@ def extract_spectrum(info, galaxy_mask, clean_mask, subtract=True, extra_rows=()
     n_clean = int(clean_mask.sum())
     if n_gal == 0:
         raise ValueError("the galaxy aperture contains no spaxels of the cube")
+    if info.stat_ext is None:
+        raise ValueError("{} has no variance (STAT) extension".format(info.path))
 
     rows = np.where((galaxy_mask | clean_mask).any(axis=1))[0]
     rows = np.concatenate([rows, np.asarray(extra_rows, dtype=int)])
@@ -242,3 +344,47 @@ def extract_spectrum(info, galaxy_mask, clean_mask, subtract=True, extra_rows=()
         "white": white * s,
         "rows": (y0, y1),
     }
+
+
+# ---------------------------------------------------------------------------
+# diagnostics
+# ---------------------------------------------------------------------------
+
+def bkg_fraction_at_lines(wave, flux, bkg, z, medium="air", lsf="muse_udf", names=GUARD_LINES,
+                          nsigma=3.0):
+    """Share of the raw galaxy sum that the subtracted annulus background makes up at lines.
+
+    sum(BKG) / sum(FLUX + BKG) over the pixels within ``nsigma`` LSF sigmas of each line
+    of ``names`` at redshift ``z`` (``markhor.lines.observed_wavelength`` in ``medium``,
+    sigma from ``markhor.lines.lsf_sigma``). A line counts when the spectrum covers it: its
+    centre is inside the wavelength range on a pixel with finite FLUX and BKG, so a line in
+    the AO notch drops out. Only finite pixels enter the sums.
+
+    Returns ``(combined, per_line)``: the ratio over the union of the covered windows
+    (None when no line is covered) and an OrderedDict {line: ratio}. A ratio whose
+    denominator is not positive is NaN.
+    """
+    wave = np.asarray(wave, dtype=float)
+    flux = np.asarray(flux, dtype=float)
+    bkg = np.asarray(bkg, dtype=float)
+    ok = np.isfinite(wave) & np.isfinite(flux) & np.isfinite(bkg)
+    union = np.zeros(wave.shape, dtype=bool)
+    per_line = OrderedDict()
+    if not ok.any():
+        return None, per_line
+    for name in names:
+        lam = float(lines.observed_wavelength(name, z, medium))
+        if not (np.nanmin(wave) <= lam <= np.nanmax(wave)):
+            continue
+        if not ok[int(np.nanargmin(np.abs(wave - lam)))]:
+            continue
+        win = ok & (np.abs(wave - lam) <= nsigma * float(lines.lsf_sigma(lam, lsf)))
+        per_line[name] = _bkg_ratio(flux[win], bkg[win])
+        union |= win
+    combined = _bkg_ratio(flux[union], bkg[union]) if union.any() else None
+    return combined, per_line
+
+
+def _bkg_ratio(flux, bkg):
+    total = float(np.sum(flux + bkg))
+    return float(np.sum(bkg)) / total if total > 0 else float("nan")

@@ -26,7 +26,7 @@ class Stage(object):
 STAGES = OrderedDict((s.name, s) for s in [
     Stage("astrometry", "fitting", [],
           ["target", "paths", "bands", "astrometry", "muse.cube", "muse.valid_spaxels"],
-          "per-band WCS offsets relative to the reference band", ["imaging.py"]),
+          "per-band WCS offsets relative to the reference band", ["imaging.py", "extract.py"]),
     Stage("photometry", "fitting", ["astrometry"],
           ["target", "paths", "bands", "segmap", "reddening", "cosmology",
            "photometry.apply_astrometry", "photometry.cutout_kpc", "photometry.bkg_clip_sigma",
@@ -135,11 +135,18 @@ def external_inputs(name, cfg, settings):
 
 
 def upstream_products(name, layout):
-    """Existing product files of the stage's dependencies (directories excluded)."""
-    from markhor.layout import PRODUCTS
+    """Existing product files of the stage's dependencies (directories and plots excluded).
+
+    Plots (layout.PLOT_KEYS) are not inputs, so redrawing one does not rerun downstream
+    stages. Manifests written before this listed them; manifest.freshness only checks the
+    current inputs, so those old entries are ignored rather than read as changed.
+    """
+    from markhor.layout import PLOT_KEYS, PRODUCTS
     out = []
     for dep in get_stage(name).deps:
         for key in sorted(PRODUCTS[dep]):
+            if (dep, key) in PLOT_KEYS:
+                continue
             p = layout.product(dep, key, create_dir=False)
             if p.is_file():
                 out.append(p)

@@ -105,6 +105,9 @@ spectrum:
   annulus_kpc: [1.0, 14.0]
   subtract_contamination: true
   apply_astrometry: false # shift the segment onto MUSE using the measured MUSE offset
+  # Warn when the subtracted annulus background exceeds this share of the raw segment flux
+  # at the strong lines (the value is always recorded in the stage summary).
+  bkg_fraction_warn: 0.25
 
 lines:
   fit: auto               # auto | [line names]

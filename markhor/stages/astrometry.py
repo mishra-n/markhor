@@ -3,6 +3,9 @@
 Writes offsets.json (docs/products.md), sources.csv (every candidate source with its
 position, S/N, validity, centroid and offset in each image) and offsets.pdf (the
 per-source offsets behind each band's clipped mean).
+
+The MUSE white light leaves out the spaxels without valid data when
+``muse.valid_spaxels: stat`` (markhor.extract.valid_spaxels): they are NaN.
 """
 
 from collections import OrderedDict
@@ -10,9 +13,23 @@ from collections import OrderedDict
 import numpy as np
 
 from markhor import astrometry as A
+from markhor import extract
 from markhor.imaging import load_image
 
 MUSE = "muse"
+
+
+def muse_image(cfg, log=None):
+    """(white light, WCS, number of spaxels set to NaN as invalid or None) of cfg.muse.cube."""
+    valid = None
+    if extract.valid_spaxels_mode(cfg) == "stat":
+        valid = extract.valid_spaxels(cfg.muse.cube, log=log)
+    data, wcs = A.muse_whitelight(cfg.muse.cube, valid=valid)
+    n_invalid = None if valid is None else int(np.count_nonzero(~valid))
+    if log is not None and valid is not None:
+        log.info("MUSE white light: %d invalid spaxels set to NaN (muse.valid_spaxels: stat)",
+                 n_invalid)
+    return data, wcs, n_invalid
 
 
 def detect_band(cfg):
@@ -54,6 +71,7 @@ def run(ctx):
     keys = cfg.band_keys + ([MUSE] if acfg.include_muse else [])
 
     measured, info = {}, {}
+    n_muse_invalid = None
     if acfg.compute:
         images = OrderedDict()
         for b in cfg.bands_list:
@@ -61,7 +79,8 @@ def run(ctx):
             images[b.key] = (data, wcs)
         if acfg.include_muse:
             ctx.log.info("MUSE white light from %s", cfg.muse.cube)
-            images[MUSE] = A.muse_whitelight(cfg.muse.cube)
+            data, wcs, n_muse_invalid = muse_image(cfg, log=ctx.log)
+            images[MUSE] = (data, wcs)
         cat = ctx.catalog
         ctx.log.info("reference %s, detection on %s; QSO at (%.6f, %.6f) from the %s",
                      ref, det, cat["qso_ra"], cat["qso_dec"], cat["qso_source"])
@@ -126,6 +145,8 @@ def run(ctx):
     if info:
         summary.update({"n_detected": info["n_detected"], "n_candidates": info["n_candidates"],
                         "box_pix": {k: v["box_pix"] for k, v in info["pixels"].items()}})
+    if n_muse_invalid is not None:
+        summary["muse_invalid_spaxels"] = n_muse_invalid
     return summary
 
 

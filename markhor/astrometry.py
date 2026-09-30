@@ -55,12 +55,16 @@ def box_half_width(box_arcsec, scale_arcsec):
 # images
 # ---------------------------------------------------------------------------
 
-def muse_whitelight(cube_path, chunk=200):
+def muse_whitelight(cube_path, valid=None, chunk=200):
     """(image, celestial WCS) summed over wavelength from the first 3-D HDU.
 
     The cube is memory-mapped and summed ``chunk`` planes at a time. NaN pixels are skipped,
     and spaxels with no finite value are NaN, as mpdaf's ``Cube.sum(axis=0)`` masks them
     (astrometry_lib.py:57-84).
+
+    ``valid`` is an optional boolean (ny, nx) spaxel map (``markhor.extract.valid_spaxels``);
+    spaxels outside it are NaN. Off the exposure footprint the CUBS cubes have finite DATA
+    with STAT = 0, which the finite-value test alone keeps.
     """
     with fits.open(str(cube_path), memmap=True) as hdul:
         hdu = next((h for h in hdul if h.header.get("NAXIS", 0) == 3), None)
@@ -68,6 +72,11 @@ def muse_whitelight(cube_path, chunk=200):
             raise ValueError("no 3-D HDU in {}".format(cube_path))
         data = hdu.data
         nz = data.shape[0]
+        if valid is not None:
+            valid = np.asarray(valid, dtype=bool)
+            if valid.shape != tuple(data.shape[1:]):
+                raise ValueError("valid spaxel map {} does not match the cube's {}".format(
+                    valid.shape, tuple(data.shape[1:])))
         total = np.zeros(data.shape[1:], dtype=float)
         nvalid = np.zeros(data.shape[1:], dtype=np.int64)
         for i0 in range(0, nz, chunk):
@@ -78,6 +87,8 @@ def muse_whitelight(cube_path, chunk=200):
             del block, good
         wcs = WCS(hdu.header).celestial
     total[nvalid == 0] = np.nan
+    if valid is not None:
+        total[~valid] = np.nan
     return total, wcs
 
 

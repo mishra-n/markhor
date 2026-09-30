@@ -4,6 +4,16 @@ Sums the cube over the target's SExtractor segment on the MUSE grid (or a circle
 subtracts the mean spectrum of the clean annulus spaxels (seg == 0) scaled to the number
 of galaxy spaxels (see markhor.extract). Writes spectrum_1d.fits plus the two diagnostics
 of the pre-markhor spectrometry/contamination.py.
+
+With ``muse.valid_spaxels: stat`` the spaxels without usable data (``extract.valid_spaxels``:
+off the exposure footprint, STAT = 0) are dropped from the galaxy aperture -- a warning,
+and an error above MAX_GAL_INVALID_FRAC of it -- and from the clean annulus; the counts
+are NGALBAD / NANNBAD. ``none`` is the pre-markhor behaviour: every spaxel counts.
+
+Guard: ``bkg_fraction_at_lines`` is sum(BKG) / sum(FLUX + BKG) within 3 LSF sigmas of the
+strong lines the spectrum covers (extract.GUARD_LINES), i.e. the share of the raw galaxy
+sum at the lines that the annulus background removed. Above BKG_FRACTION_WARN the line
+fluxes lean on the background estimate (e.g. a nearby QSO) and a warning is logged.
 """
 
 import time
@@ -16,6 +26,14 @@ from markhor import extract
 from markhor.cosmo import arcsec_per_kpc
 from markhor.imaging import (corrected_wcs, load_offsets, load_segmap, reproject_segmap,
                              target_segment_id)
+
+# Largest fraction of the galaxy aperture that may be dropped as invalid spaxels.
+MAX_GAL_INVALID_FRAC = 0.10
+# |bkg_fraction_at_lines| (combined or of any one line) above which the stage warns, when
+# the config has no spectrum.bkg_fraction_warn.
+BKG_FRACTION_WARN = 0.25
+# Half width of the line windows of the guard, in LSF sigmas.
+BKG_FRACTION_NSIGMA = 3.0
 
 
 def run(ctx):
@@ -32,6 +50,11 @@ def run(ctx):
     ny, nx = info.spatial_shape
     ctx.log.info("cube %s: %d x %d spaxels x %d wavelengths, unit %s",
                  info.path, nx, ny, info.shape[0], info.bunit)
+
+    mode = extract.valid_spaxels_mode(cfg)
+    valid = None
+    if mode == "stat":
+        valid = extract.valid_spaxels(info, log=ctx.log)
 
     wcs, offset = _muse_wcs(ctx, info.wcs)
     ra, dec = float(cfg.target.ra), float(cfg.target.dec)
@@ -68,8 +91,15 @@ def run(ctx):
         ctx.log.info("circular aperture %.2f kpc = %.2f arcsec", float(sp.aperture_kpc), aperture_as)
     annulus = extract.annulus_mask((ny, nx), cx, cy, pix, r_in, r_out)
     clean = annulus & (seg_on_muse == 0)
-    ctx.log.info("galaxy: %d spaxels (%s, segment %d); annulus: %d spaxels, %d clean",
-                 galaxy.sum(), sp.extraction, seg_id, annulus.sum(), clean.sum())
+    n_gal_invalid = n_ann_invalid = None
+    if valid is not None:
+        galaxy, n_gal_invalid = _drop_invalid_galaxy(ctx, galaxy, valid)
+        n_ann_invalid = int(np.count_nonzero(clean & ~valid))
+        clean = clean & valid
+    ctx.log.info("galaxy: %d spaxels (%s, segment %d); annulus: %d spaxels, %d clean%s",
+                 galaxy.sum(), sp.extraction, seg_id, annulus.sum(), clean.sum(),
+                 "" if valid is None else "; invalid spaxels dropped: {} galaxy, {} clean "
+                 "annulus".format(n_gal_invalid, n_ann_invalid))
 
     margin = int(r_out * 2.5 / pix)     # contamination.py:261, the mask-figure crop
     cyi = int(round(cy))
@@ -78,11 +108,13 @@ def run(ctx):
                                    extra_rows=range(cyi - margin, cyi + margin), log=ctx.log)
     ctx.log.info("read the cube in %.1f s", time.time() - t1)
     _warn_bad_spaxels(ctx, res, galaxy)
+    bkg_frac, bkg_frac_lines = _bkg_fraction_guard(ctx, res)
 
     meta = {
         "medium": medium, "z": z, "seg_id": seg_id, "n_annulus": int(annulus.sum()),
         "r_in_kpc": r_in_kpc, "r_out_kpc": r_out_kpc, "aperture_as": aperture_as,
-        "offset": offset,
+        "offset": offset, "valid_mode": mode, "n_gal_invalid": n_gal_invalid,
+        "n_ann_invalid": n_ann_invalid,
     }
     _write_fits(ctx.product("spectrum"), res, cfg, info, meta)
 
@@ -92,7 +124,8 @@ def run(ctx):
         r_fig = np.sqrt(np.mean((yx[0] - cy) ** 2 + (yx[1] - cx) ** 2)) * pix
     else:
         r_fig = aperture_as
-    _plot_masks(ctx.product("masks_plot"), res["white"], seg_on_muse, seg_id, galaxy, annulus,
+    white = res["white"] if valid is None else np.where(valid, res["white"], np.nan)
+    _plot_masks(ctx.product("masks_plot"), white, seg_on_muse, seg_id, galaxy, annulus,
                 clean, cx, cy, pix, r_fig, r_in, r_out, r_fig / as_per_kpc, r_in_kpc,
                 r_out_kpc, sp.extraction)
 
@@ -104,6 +137,10 @@ def run(ctx):
         "n_gal_spaxels": res["n_gal"],
         "n_annulus_spaxels": int(annulus.sum()),
         "n_clean_annulus_spaxels": res["n_clean"],
+        "valid_spaxels": mode,
+        "n_gal_invalid": n_gal_invalid,
+        "n_annulus_invalid": n_ann_invalid,
+        "n_cube_invalid_spaxels": None if valid is None else int(np.count_nonzero(~valid)),
         "contamination_subtracted": res["subtracted"],
         "annulus_kpc": [r_in_kpc, r_out_kpc],
         "annulus_arcsec": [round(r_in, 4), round(r_out, 4)],
@@ -114,6 +151,8 @@ def run(ctx):
         "n_valid_pixels": int(good.sum()),
         "median_snr_per_pixel": float(np.median(snr)) if snr.size else None,
         "median_err_bg_over_err_muse": _median_ratio(res["err_bg"], res["err_muse"]),
+        "bkg_fraction_at_lines": bkg_frac,
+        "bkg_fraction_by_line": bkg_frac_lines,
         "seconds": round(time.time() - t0, 1),
     }
     ctx.log.info("wrote %s (%d valid pixels, median S/N %.2f per pixel)",
@@ -146,6 +185,55 @@ def _centre_segment(seg_on_muse, cx, cy):
     return None
 
 
+def _drop_invalid_galaxy(ctx, galaxy, valid):
+    """(galaxy & valid, number dropped). Warns on any dropped spaxel and raises when more
+    than MAX_GAL_INVALID_FRAC of the aperture is invalid."""
+    n_total = int(np.count_nonzero(galaxy))
+    n_bad = int(np.count_nonzero(galaxy & ~valid))
+    if n_bad:
+        frac = n_bad / float(n_total)
+        msg = ("{} of the {} galaxy-aperture spaxels ({:.1%}) hold no valid data (STAT = 0 or "
+               "non-finite: off the exposure footprint)".format(n_bad, n_total, frac))
+        if frac > MAX_GAL_INVALID_FRAC:
+            raise RuntimeError(msg + "; that is more than {:.0%} of the aperture. Is the target "
+                               "at the edge of the cube? (muse.valid_spaxels: none keeps every "
+                               "spaxel)".format(MAX_GAL_INVALID_FRAC))
+        ctx.log.warning("%s; they are left out of the sum", msg)
+    return galaxy & valid, n_bad
+
+
+def _bkg_fraction_guard(ctx, res):
+    """(combined, {line: fraction}) of extract.bkg_fraction_at_lines; NaN -> None. Warns
+    when the combined fraction or that of any line exceeds spectrum.bkg_fraction_warn in size."""
+    cfg = ctx.cfg
+    warn_at = float(cfg.spectrum.get("bkg_fraction_warn", BKG_FRACTION_WARN))
+    combined, per_line = extract.bkg_fraction_at_lines(
+        res["wave"], res["flux"], res["bkg"], cfg.z, medium=cfg.muse.wave_medium,
+        lsf=cfg.muse.lsf, nsigma=BKG_FRACTION_NSIGMA)
+
+    def num(v):
+        return None if v is None or not np.isfinite(v) else float(v)
+
+    combined = num(combined)
+    per_line = dict((k, num(v)) for k, v in per_line.items())
+    if not per_line:
+        ctx.log.info("bkg_fraction_at_lines: the spectrum covers none of %s",
+                     ", ".join(extract.GUARD_LINES))
+        return None, per_line
+    text = ", ".join("{} {}".format(k, "n/a" if v is None else "{:.3f}".format(v))
+                     for k, v in per_line.items())
+    values = [v for v in [combined] + list(per_line.values()) if v is not None]
+    if any(abs(v) > warn_at for v in values):
+        ctx.log.warning("bkg_fraction_at_lines = %s (%s): the annulus background is more than "
+                        "%.0f%% of the raw galaxy sum at the lines, so the line fluxes lean on "
+                        "the background estimate", "n/a" if combined is None else
+                        "{:.3f}".format(combined), text, 100 * warn_at)
+    else:
+        ctx.log.info("bkg_fraction_at_lines = %s (%s)", "n/a" if combined is None else
+                     "{:.3f}".format(combined), text)
+    return combined, per_line
+
+
 def _warn_bad_spaxels(ctx, res, galaxy):
     bad = np.count_nonzero(~np.isfinite(res["flux_raw"]))
     if bad > 0.5 * res["flux_raw"].size:
@@ -175,6 +263,14 @@ def _write_fits(path, res, cfg, info, meta):
         ("NGALPIX", res["n_gal"], "spaxels summed"),
         ("NANNPIX", res["n_clean"], "clean annulus spaxels (seg == 0)"),
         ("NANNTOT", meta["n_annulus"], "annulus spaxels before source masking"),
+        ("VALIDSPX", meta["valid_mode"], "muse.valid_spaxels: stat | none"),
+    ]
+    if meta["n_gal_invalid"] is not None:
+        keys += [
+            ("NGALBAD", meta["n_gal_invalid"], "galaxy spaxels dropped as invalid"),
+            ("NANNBAD", meta["n_ann_invalid"], "clean-annulus spaxels dropped as invalid"),
+        ]
+    keys += [
         ("ANNIN_KPC", meta["r_in_kpc"], "annulus inner radius [kpc]"),
         ("ANNOUT_KPC", meta["r_out_kpc"], "annulus outer radius [kpc]"),
         ("CONTSUB", res["subtracted"], "annulus contamination subtracted"),
