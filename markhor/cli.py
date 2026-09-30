@@ -11,7 +11,7 @@ from markhor.registry import STAGES
 # add_arguments(parser) and main(args) -> exit code.
 PLUGINS = [
     ("field", "markhor.fieldbuild", "per-field configs built from the survey data (field build/show)"),
-    ("sample", "markhor.sample", "the hand-maintained sample: list/status/init/run/table/validate"),
+    ("sample", "markhor.sample", "galaxy samples: list/status/init/run/table/validate/build-dwarfs"),
 ]
 
 

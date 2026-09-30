@@ -24,8 +24,7 @@ from astropy.io import fits
 
 from markhor import extract
 from markhor.cosmo import arcsec_per_kpc
-from markhor.imaging import (corrected_wcs, load_offsets, load_segmap, reproject_segmap,
-                             target_segment_id)
+from markhor.imaging import (corrected_wcs, load_offsets, reproject_segmap, target_segmap)
 
 # Largest fraction of the galaxy aperture that may be dropped as invalid spaxels.
 MAX_GAL_INVALID_FRAC = 0.10
@@ -59,15 +58,19 @@ def run(ctx):
     wcs, offset = _muse_wcs(ctx, info.wcs)
     ra, dec = float(cfg.target.ra), float(cfg.target.dec)
 
-    seg_data, seg_wcs = load_segmap(cfg.segmap.file)
-    seg_on_muse = reproject_segmap(seg_data, seg_wcs, wcs, (ny, nx))
     try:
-        seg_id = target_segment_id(cfg, seg_data, seg_wcs)
+        seg_data, seg_wcs, seg_id = target_segmap(cfg)
     except ValueError:
         if sp.extraction == "segmap":
             raise
+        from markhor.imaging import load_segmap
+        seg_data, seg_wcs = load_segmap(cfg.segmap.file)
         seg_id = 0
         ctx.log.warning("target is on segmentation background; SEGID = 0")
+    if cfg.segmap.aperture_arcsec is not None:
+        ctx.log.info("no SExtractor segment: a %.2f\" circle at the target is segment %d",
+                     float(cfg.segmap.aperture_arcsec), seg_id)
+    seg_on_muse = reproject_segmap(seg_data, seg_wcs, wcs, (ny, nx))
     del seg_data
 
     cx, cy = extract.sky_to_pixel(wcs, ra, dec)

@@ -94,6 +94,41 @@ def load_segmap(path):
         return np.asarray(h.data).astype(np.int32), WCS(h.header)
 
 
+def paint_aperture(seg_data, seg_wcs, ra, dec, radius_arcsec):
+    """Paint a circle of ``radius_arcsec`` at (ra, dec) into ``seg_data`` (in place) as a new
+    segment; returns its id (one above the map's largest)."""
+    from astropy.wcs.utils import proj_plane_pixel_scales
+    sid = int(seg_data.max()) + 1
+    x, y = seg_wcs.all_world2pix([ra], [dec], 0)
+    x, y = float(x[0]), float(y[0])
+    r = radius_arcsec / (float(np.mean(proj_plane_pixel_scales(seg_wcs.celestial))) * 3600.0)
+    ny, nx = seg_data.shape
+    x0, x1 = max(0, int(np.floor(x - r)) - 1), min(nx, int(np.ceil(x + r)) + 2)
+    y0, y1 = max(0, int(np.floor(y - r)) - 1), min(ny, int(np.ceil(y + r)) + 2)
+    if x0 >= x1 or y0 >= y1:
+        raise ValueError("({}, {}) is outside the segmentation map".format(ra, dec))
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    inside = (xx - x) ** 2 + (yy - y) ** 2 <= r ** 2
+    if not inside.any():
+        raise ValueError("a {}\" aperture at ({}, {}) covers no segmentation pixel".format(radius_arcsec, ra, dec))
+    seg_data[y0:y1, x0:x1][inside] = sid
+    return sid
+
+
+def target_segmap(cfg):
+    """(seg_data, seg_wcs, seg_id) of the target.
+
+    The SExtractor map and the target's segment; with ``segmap.aperture_arcsec`` the map gets
+    a circle of that radius at the target painted in as a new segment (paint_aperture).
+    """
+    seg_data, seg_wcs = load_segmap(cfg.segmap.file)
+    radius = cfg.segmap.aperture_arcsec
+    if radius is None:
+        return seg_data, seg_wcs, target_segment_id(cfg, seg_data, seg_wcs)
+    sid = paint_aperture(seg_data, seg_wcs, float(cfg.target.ra), float(cfg.target.dec), float(radius))
+    return seg_data, seg_wcs, sid
+
+
 def target_segment_id(cfg, seg_data=None, seg_wcs=None):
     """cfg.segmap.segment_id, or the segment under the target position."""
     if cfg.segmap.segment_id is not None:

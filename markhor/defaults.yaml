@@ -39,6 +39,11 @@ muse:
 segmap:
   file: null              # required. SExtractor segmentation map (the photometric footprint).
   segment_id: null        # null: the segment under (target.ra, target.dec)
+  # A galaxy SExtractor did not detect (or merged into a neighbour): a circle of this radius
+  # ["] at (target.ra, target.dec) becomes its segment, for the photometry and the MUSE
+  # extraction alike. It takes over any other segment's pixels inside it; the rest of the map
+  # still masks the background. Excludes segment_id.
+  aperture_arcsec: null
 
 # One entry per image. Keys:
 #   key            unique band id used everywhere (e.g. g, F814W_HST)

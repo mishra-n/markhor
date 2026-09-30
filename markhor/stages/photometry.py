@@ -14,8 +14,7 @@ from collections import OrderedDict
 import numpy as np
 
 from markhor.cosmo import arcsec_per_kpc
-from markhor.imaging import (corrected_wcs, load_image, load_offsets, load_segmap,
-                             target_segment_id)
+from markhor.imaging import corrected_wcs, load_image, load_offsets, target_segmap
 from markhor.photometry import galactic_extinction, segment_photometry
 
 FLUX_COLUMNS = ["fnu_ujy", "fnu_ujy_err", "fnu_dered_ujy", "fnu_dered_ujy_err"]
@@ -51,9 +50,11 @@ def run(ctx):
 
     cfg = ctx.cfg
     pcfg = cfg.photometry
-    seg_data, seg_wcs = load_segmap(cfg.segmap.file)
-    seg_id = target_segment_id(cfg, seg_data, seg_wcs)
+    seg_data, seg_wcs, seg_id = target_segmap(cfg)
     ra, dec = float(cfg.target.ra), float(cfg.target.dec)
+    if cfg.segmap.aperture_arcsec is not None:
+        ctx.log.info("no SExtractor segment: a %.2f\" circle at the target is segment %d",
+                     float(cfg.segmap.aperture_arcsec), seg_id)
     size_arcsec = float(pcfg.cutout_kpc) * arcsec_per_kpc(ctx.cosmo, cfg.z)
     ctx.log.info("segment %d of %s; %.0f kpc cutout = %.2f\"", seg_id, cfg.segmap.file,
                  pcfg.cutout_kpc, size_arcsec)
@@ -101,7 +102,8 @@ def run(ctx):
     table.to_csv(str(ctx.product("table")), index=False)
     plot_stamps(ctx.product("plot"), stamps, seg_id, cfg, size_arcsec, bool(pcfg.apply_astrometry),
                 log=ctx.log)
-    return {"segment_id": seg_id, "apply_astrometry": bool(pcfg.apply_astrometry),
+    return {"segment_id": seg_id, "aperture_arcsec": cfg.segmap.aperture_arcsec,
+            "apply_astrometry": bool(pcfg.apply_astrometry),
             "mag_ab": {r["band"]: round(float(r["mag_ab"]), 4) for r in rows},
             "mag_ab_dered": {r["band"]: round(float(r["mag_ab_dered"]), 4) for r in rows},
             "fnu_dered_ujy": {r["band"]: sig_figs(r["fnu_dered_ujy"]) for r in rows},
