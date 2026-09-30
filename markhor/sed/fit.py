@@ -5,8 +5,18 @@ galaxy from that description (``load_fit_data`` -> ``make_galaxy``). sed_product
 the galaxy from the same file through the same functions, and checks the result against the
 recorded ``data_sha1``, so the reattached posterior always sees exactly the fitted data.
 
-Photometry: ``mag_final`` of phot_correct/phot_bagpipes.csv for the SED bands, converted to
-f_lambda at each band's pivot wavelength ('ergscma').
+Photometry (``bagpipes.photometry``, recorded as ``photometry_mode`` with the
+``photometry_columns`` read), for the SED bands of phot_correct/phot_bagpipes.csv, converted
+to f_lambda at each band's pivot wavelength ('ergscma'):
+
+    mag   mag_final +- mag_final_err (AB). Every band needs a positive flux.
+    flux  fnu_final_ujy +- fnu_final_ujy_err (signed uJy), f_lambda = f_nu c / pivot^2.
+          Any finite flux with a positive error is fitted (bagpipes' likelihood is Gaussian
+          in flux), so a non-detection enters as its measured flux +- error; bands below
+          S/N 2 are reported with a warning.
+
+For positive fluxes the two give the same f_lambda to rounding. A fit_settings.json
+without ``photometry_mode`` predates it and is read as mag.
 
 Spectrum: spectrum/spectrum_1d.fits, processed in the pre-markhor order
 (``*_testBagpipes.py:260-290``) so that ``wave_range`` is in vacuum:
@@ -41,6 +51,11 @@ from markhor import filters, lines
 from markhor.manifest import fingerprint
 
 PHOT_COLUMNS = ["mag_final", "mag_final_err"]
+FLUX_PHOT_COLUMNS = ["fnu_final_ujy", "fnu_final_ujy_err"]
+# bagpipes.photometry -> the phot_bagpipes.csv columns it fits
+PHOTOMETRY_COLUMNS = OrderedDict([("mag", PHOT_COLUMNS), ("flux", FLUX_PHOT_COLUMNS)])
+UJY_CGS = 1e-29               # erg/s/cm2/Hz per uJy
+LOW_SNR_WARN = 2.0            # flux mode: bands below this S/N are reported
 
 
 # ---------------------------------------------------------------------------
@@ -73,11 +88,21 @@ def spectrum_medium(path, default):
     raise ValueError("{}: AIRORVAC = '{}' is neither air nor vac".format(path, value))
 
 
+def photometry_mode(value):
+    """'mag' or 'flux' (None, i.e. a fit_settings.json that predates the key, is 'mag')."""
+    mode = "mag" if value is None else str(value).strip().lower()
+    if mode not in PHOTOMETRY_COLUMNS:
+        raise ValueError("bagpipes.photometry must be one of {}, not {!r}".format(
+            list(PHOTOMETRY_COLUMNS), value))
+    return mode
+
+
 def settings_from_config(cfg, photometry_csv, spectrum_fits=None):
     """Everything that defines the fitted data (the fit_settings.json inputs block)."""
     bp = cfg.bagpipes
     cube_medium = cfg.muse.wave_medium
     bands = cfg.sed_band_keys
+    mode = photometry_mode(bp.get("photometry"))
     s = OrderedDict()
     s["name"] = cfg.name
     s["z"] = cfg.z
@@ -85,7 +110,8 @@ def settings_from_config(cfg, photometry_csv, spectrum_fits=None):
     s["band_labels"] = [cfg.band(k).label for k in bands]
     s["filter_curves"] = [cfg.band(k).filter_curve for k in bands]
     s["photometry_csv"] = str(photometry_csv)
-    s["photometry_columns"] = list(PHOT_COLUMNS)
+    s["photometry_mode"] = mode
+    s["photometry_columns"] = list(PHOTOMETRY_COLUMNS[mode])
     s["spectrum_fits"] = None if spectrum_fits is None else str(spectrum_fits)
     s["spectrum_medium"] = None
     if spectrum_fits is not None:
@@ -183,8 +209,15 @@ def _canon(obj):
 # photometry
 # ---------------------------------------------------------------------------
 
+def _cell(value):
+    """A CSV cell as a float; an empty cell (how pandas writes nan) is nan."""
+    value = value.strip()
+    return float(value) if value else np.nan
+
+
 def read_photometry_csv(path, bands, columns=PHOT_COLUMNS):
-    """(mag, mag_err) arrays for ``bands`` (in that order) from a table with a `band` column."""
+    """(value, error) arrays of ``columns`` for ``bands`` (in that order) from a table with a
+    `band` column (mag_final by default)."""
     mag_col, err_col = columns
     with open(str(path)) as fh:
         rows = list(csv.DictReader(fh))
@@ -199,33 +232,67 @@ def read_photometry_csv(path, bands, columns=PHOT_COLUMNS):
         for col in (mag_col, err_col):
             if col not in found[0]:
                 raise ValueError("{}: no column '{}'".format(path, col))
-        mag.append(float(found[0][mag_col]))
-        err.append(float(found[0][err_col]))
+        mag.append(_cell(found[0][mag_col]))
+        err.append(_cell(found[0][err_col]))
     return np.array(mag), np.array(err)
 
 
-def validate_photometry(photometry, filt_list):
-    """The pre-markhor sanity checks (``*_testBagpipes.py:59-73``)."""
+def validate_photometry(photometry, filt_list, allow_nonpositive=False, names=None):
+    """The pre-markhor sanity checks (``*_testBagpipes.py:59-73``).
+
+    Finite values and positive errors always; a positive flux unless ``allow_nonpositive``
+    (flux mode), where bands below S/N LOW_SNR_WARN are reported with a warning instead.
+    ``names`` label the rows in the messages (default: the filter curves).
+    """
     if photometry.shape[0] != len(filt_list):
         raise ValueError("Photometry rows ({}) != filters ({}).".format(photometry.shape[0], len(filt_list)))
+    names = [str(n) for n in (filt_list if names is None else names)]
     if not np.all(np.isfinite(photometry)):
-        raise ValueError("Non-finite photometry values at indices: {}.".format(
-            np.where(~np.isfinite(photometry))))
+        bad = ~np.all(np.isfinite(photometry), axis=1)
+        raise ValueError("Non-finite photometry values at indices: {} ({}).".format(
+            np.where(~np.isfinite(photometry)), ", ".join(n for n, b in zip(names, bad) if b)))
     flux, err = photometry[:, 0], photometry[:, 1]
-    if np.any(flux <= 0):
+    if not allow_nonpositive and np.any(flux <= 0):
         raise ValueError("Non-positive flux values: {}.".format(flux[flux <= 0]))
     if np.any(err <= 0):
-        raise ValueError("Non-positive flux errors: {}.".format(err[err <= 0]))
+        raise ValueError("Non-positive flux errors: {} ({}).".format(
+            err[err <= 0], ", ".join(n for n, e in zip(names, err) if e <= 0)))
+    if allow_nonpositive:
+        snr = flux / err
+        low = snr < LOW_SNR_WARN
+        if low.any():
+            warnings.warn("photometry below S/N {:g}, fitted as flux +- error: {}".format(
+                LOW_SNR_WARN, ", ".join("{} (S/N {:.2f})".format(n, s)
+                                        for n, s, l in zip(names, snr, low) if l)))
+
+
+def ujy_to_flambda(fnu_ujy, fnu_err_ujy, pivot):
+    """Signed f_nu [uJy] (+ error) -> f_lambda (+ error) [erg/s/cm2/A] at the pivot wavelength.
+
+    f_lambda = f_nu c / pivot^2, the conversion of filters.ab_mag_to_flambda without the
+    magnitude, so the sign survives.
+    """
+    pivot = np.asarray(pivot, dtype=float)
+    f_nu = np.asarray(fnu_ujy, dtype=float) * UJY_CGS
+    f_nu_err = np.asarray(fnu_err_ujy, dtype=float) * UJY_CGS
+    f_lam = f_nu * filters.C_ANG_PER_S / pivot ** 2
+    f_lam_err = f_nu_err * filters.C_ANG_PER_S / pivot ** 2
+    return f_lam, f_lam_err
 
 
 def load_photometry(settings):
     """(n_band, 2) f_lambda and its error [erg/s/cm2/A] at each band's pivot."""
-    mag, err = read_photometry_csv(settings["photometry_csv"], settings["bands"],
-                                   settings["photometry_columns"])
+    mode = photometry_mode(settings.get("photometry_mode"))
+    value, err = read_photometry_csv(settings["photometry_csv"], settings["bands"],
+                                     settings["photometry_columns"])
     pivots = np.array([filters.load_filter(p).pivot for p in settings["filter_curves"]])
-    flam, flam_err = filters.ab_mag_to_flambda(mag, err, pivots)
+    if mode == "flux":
+        flam, flam_err = ujy_to_flambda(value, err, pivots)
+    else:
+        flam, flam_err = filters.ab_mag_to_flambda(value, err, pivots)
     phot = np.column_stack([flam, flam_err])
-    validate_photometry(phot, settings["filter_curves"])
+    validate_photometry(phot, settings["filter_curves"], allow_nonpositive=(mode == "flux"),
+                        names=settings["bands"])
     return phot
 
 

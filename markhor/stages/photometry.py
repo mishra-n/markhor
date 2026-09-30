@@ -2,6 +2,11 @@
 
 Writes phot_raw.csv (docs/products.md) and phot_diagnostic.pdf (each band's cutout with
 the segment that was summed and the background pixels).
+
+Every band is measured twice over: as AB magnitudes (nan when the flux is <= 0) and as
+signed flux densities in uJy on the same calibration (markhor.photometry.count_rate_to_fnu),
+which keep a non-detection as flux +- error. Dereddening is mag - A_lambda, i.e. the flux
+times 10^(0.4 A_lambda).
 """
 
 from collections import OrderedDict
@@ -13,9 +18,32 @@ from markhor.imaging import (corrected_wcs, load_image, load_offsets, load_segma
                              target_segment_id)
 from markhor.photometry import galactic_extinction, segment_photometry
 
-COLUMNS = ["band", "label", "image", "segment_id", "npix", "bkg_per_pix", "flux", "flux_err",
-           "mag_ab", "mag_ab_err", "a_lambda", "a_lambda_source", "mag_ab_dered",
-           "mag_ab_dered_err", "dra_arcsec", "ddec_arcsec", "note"]
+FLUX_COLUMNS = ["fnu_ujy", "fnu_ujy_err", "fnu_dered_ujy", "fnu_dered_ujy_err"]
+COLUMNS = (["band", "label", "image", "segment_id", "npix", "bkg_per_pix", "flux", "flux_err",
+            "mag_ab", "mag_ab_err", "a_lambda", "a_lambda_source", "mag_ab_dered",
+            "mag_ab_dered_err"] + FLUX_COLUMNS + ["dra_arcsec", "ddec_arcsec", "note"])
+
+
+def deredden_flux(fnu, fnu_err, a_lambda):
+    """(f, err) x 10^(0.4 A_lambda): the flux with Galactic extinction removed (mag - A)."""
+    k = 10.0 ** (0.4 * float(a_lambda))
+    return fnu * k, fnu_err * k
+
+
+def phot_row(band, res, seg_id, a_lambda, a_source, dra, ddec):
+    """One phot_raw.csv row from a segment_photometry result."""
+    fnu_dered, fnu_dered_err = deredden_flux(res["fnu_ujy"], res["fnu_ujy_err"], a_lambda)
+    return OrderedDict([
+        ("band", band.key), ("label", band.label), ("image", band.image),
+        ("segment_id", seg_id), ("npix", res["npix"]), ("bkg_per_pix", res["bkg_per_pix"]),
+        ("flux", res["flux"]), ("flux_err", res["flux_err"]),
+        ("mag_ab", res["mag_ab"]), ("mag_ab_err", res["mag_ab_err"]),
+        ("a_lambda", a_lambda), ("a_lambda_source", a_source),
+        ("mag_ab_dered", res["mag_ab"] - a_lambda), ("mag_ab_dered_err", res["mag_ab_err"]),
+        ("fnu_ujy", res["fnu_ujy"]), ("fnu_ujy_err", res["fnu_ujy_err"]),
+        ("fnu_dered_ujy", fnu_dered), ("fnu_dered_ujy_err", fnu_dered_err),
+        ("dra_arcsec", dra), ("ddec_arcsec", ddec), ("note", res["note"]),
+    ])
 
 
 def run(ctx):
@@ -54,21 +82,20 @@ def run(ctx):
         del data
         catalog_a = ctx.catalog["a_lambda"] if (source == "catalog" and band.a_lambda is None) else None
         a_lambda, a_source = galactic_extinction(band, source, catalog_a)
-        row = OrderedDict([
-            ("band", band.key), ("label", band.label), ("image", band.image),
-            ("segment_id", seg_id), ("npix", res["npix"]), ("bkg_per_pix", res["bkg_per_pix"]),
-            ("flux", res["flux"]), ("flux_err", res["flux_err"]),
-            ("mag_ab", res["mag_ab"]), ("mag_ab_err", res["mag_ab_err"]),
-            ("a_lambda", a_lambda), ("a_lambda_source", a_source),
-            ("mag_ab_dered", res["mag_ab"] - a_lambda), ("mag_ab_dered_err", res["mag_ab_err"]),
-            ("dra_arcsec", dra), ("ddec_arcsec", ddec), ("note", res["note"]),
-        ])
+        row = phot_row(band, res, seg_id, a_lambda, a_source, dra, ddec)
         rows.append(row)
         stamps.append((band, res))
         ctx.log.info("%-11s npix %5d  bkg %.4g +- %.4g  flux %.4g +- %.4g  AB %.4f +- %.4f  "
                      "A=%.3f (%s)  offset (%+.4f, %+.4f)\"  [%s]", band.key, res["npix"],
                      res["bkg_per_pix"], res["bkg_std"], res["flux"], res["flux_err"],
                      res["mag_ab"], res["mag_ab_err"], a_lambda, a_source, dra, ddec, res["note"])
+        ctx.log.info("%-11s f_nu %.4g +- %.4g uJy (S/N %.1f), dereddened %.4g +- %.4g uJy",
+                     band.key, row["fnu_ujy"], row["fnu_ujy_err"],
+                     snr(row["fnu_ujy"], row["fnu_ujy_err"]), row["fnu_dered_ujy"],
+                     row["fnu_dered_ujy_err"])
+        if not np.isfinite(row["mag_ab"]):
+            ctx.log.warning("%s: no magnitude (%s); the band keeps only its flux, %.4g +- %.4g uJy",
+                            band.key, res["note"], row["fnu_ujy"], row["fnu_ujy_err"])
 
     table = pd.DataFrame(rows, columns=COLUMNS)
     table.to_csv(str(ctx.product("table")), index=False)
@@ -76,7 +103,20 @@ def run(ctx):
                 log=ctx.log)
     return {"segment_id": seg_id, "apply_astrometry": bool(pcfg.apply_astrometry),
             "mag_ab": {r["band"]: round(float(r["mag_ab"]), 4) for r in rows},
-            "mag_ab_dered": {r["band"]: round(float(r["mag_ab_dered"]), 4) for r in rows}}
+            "mag_ab_dered": {r["band"]: round(float(r["mag_ab_dered"]), 4) for r in rows},
+            "fnu_dered_ujy": {r["band"]: sig_figs(r["fnu_dered_ujy"]) for r in rows},
+            "fnu_dered_ujy_err": {r["band"]: sig_figs(r["fnu_dered_ujy_err"]) for r in rows}}
+
+
+def snr(f, err):
+    """f / err, nan unless err > 0."""
+    return f / err if err > 0 else np.nan
+
+
+def sig_figs(x, digits=6):
+    """``x`` rounded to ``digits`` significant figures (non-finite values unchanged)."""
+    x = float(x)
+    return float("{:.{}g}".format(x, digits)) if np.isfinite(x) else x
 
 
 # ---------------------------------------------------------------------------
@@ -123,7 +163,13 @@ def _plot_stamps(path, stamps, seg_id, cfg, size_arcsec, applied, usetex):
             label = band.label if usetex else band.label.replace("$", "")
             ax.set_title(label, fontsize=13)
             pm = r"$\pm$" if usetex else "+-"
-            txt = "AB {:.3f} {} {:.3f}\n{} px".format(res["mag_ab"], pm, res["mag_ab_err"], res["npix"])
+            if np.isfinite(res["mag_ab"]):
+                txt = "AB {:.3f} {} {:.3f}\n{} px".format(res["mag_ab"], pm, res["mag_ab_err"],
+                                                          res["npix"])
+            else:                       # flux <= 0: no magnitude, show the flux
+                ujy = r"$\mu$Jy" if usetex else "uJy"
+                txt = "{:.3g} {} {:.3g} {}\n{} px".format(res["fnu_ujy"], pm, res["fnu_ujy_err"],
+                                                          ujy, res["npix"])
             ax.text(0.03, 0.97, txt, transform=ax.transAxes, va="top", ha="left", fontsize=10,
                     color="k", bbox=dict(facecolor="white", alpha=0.7, lw=0))
             for coord in ax.coords:

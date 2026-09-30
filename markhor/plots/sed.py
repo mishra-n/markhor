@@ -8,6 +8,11 @@ The filter panel reads the target's band filter curves (markhor.filters); it nev
 regenerates them. Curve ``j`` takes colour ``Cj`` of the prop cycle, and photometric point
 ``phot_idx == j`` in the SED panel takes the same colour, so the curves must be passed in
 the order of the bagpipes filter list that ``phot_idx`` indexes (``sed_band_order``).
+
+Photometry below S/N 2 (a non-detection fitted as flux +- error, bagpipes.photometry: flux)
+is drawn as a 2 sigma upper limit, a downward arrow from max(f, 0) + 2 sigma
+(``photometry_limits``). The S/N is sed_panel.npz's optional ``phot_snr``, else
+phot_y / phot_err.
 """
 
 import re
@@ -22,6 +27,9 @@ from markhor.plots.style import interior_ticks, tex_escape
 
 FLUX_UNIT = 1e-18
 SED_XTICKS = [4000, 5000, 6000, 7000, 8000, 10000, 12000, 15000, 20000]
+UPPER_LIMIT_SNR = 2.0      # photometry below this S/N is drawn as an upper limit ...
+UPPER_LIMIT_NSIGMA = 2.0   # ... at max(f, 0) + this many sigma
+UPPER_LIMIT_ARROW = 0.08   # arrow length, as a fraction of the panel's y range
 FLAMBDA_LABEL = r"$f_\lambda / 10^{-18}\ \mathrm{erg\ s^{-1}\ cm^{-2}\ \AA^{-1}}$"
 LAMBDA_LABEL = r"$\lambda_{\rm obs} / \mathrm{\AA}$"
 
@@ -148,14 +156,34 @@ def _cycle_colors():
         return list(plt.get_cmap("tab10").colors)
 
 
+def photometry_limits(d, snr_min=UPPER_LIMIT_SNR, nsigma=UPPER_LIMIT_NSIGMA):
+    """(is_limit, y) for the photometric points of a sed_panel dict.
+
+    The S/N is the optional ``phot_snr`` key, else phot_y / phot_err. A point with a
+    positive error and S/N < ``snr_min`` is an upper limit at max(phot_y, 0) + ``nsigma``
+    phot_err; every other point keeps phot_y.
+    """
+    y = np.atleast_1d(np.asarray(d["phot_y"], dtype=float))
+    err = np.atleast_1d(np.asarray(d["phot_err"], dtype=float))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if "phot_snr" in d:
+            snr = np.atleast_1d(np.asarray(d["phot_snr"], dtype=float))
+        else:
+            snr = y / err
+        is_limit = np.isfinite(y) & (err > 0) & (snr < snr_min)
+    return is_limit, np.where(is_limit, np.maximum(y, 0.0) + nsigma * err, y)
+
+
 def draw_sed_panel(ax, d, *, label_fs=30, tick_fs=30, legend_fs=30, ms_scale=1.0,
                    lw_scale=1.0, xlim=(3800.0, 20000.0), ylim=None):
     """Draw the SED panel on ``ax`` from a sed_panel.npz dict.
 
     Everything is in 10^-18 erg/s/cm^2/A and in *calibrated* space, with the photometry
     as the anchor. The ``*_fs`` and ``*_scale`` defaults reproduce the standalone figure.
+    Photometry below S/N 2 is drawn as upper-limit arrows (``photometry_limits``).
     """
     scale = FLUX_UNIT
+    is_limit, phot_plot_y = None, None
 
     # A. MAP model with its 68% band.
     if "band_p16" in d:
@@ -205,7 +233,10 @@ def draw_sed_panel(ax, d, *, label_fs=30, tick_fs=30, legend_fs=30, ms_scale=1.0
                            facecolor="grey", edgecolor=c, s=60 * ms_scale ** 2,
                            alpha=1.0, zorder=7)
 
+        is_limit, phot_plot_y = photometry_limits(d)
         for j, i_ind in enumerate(idxs):
+            if is_limit[j]:
+                continue            # drawn as an arrow once the y range is known
             ax.errorbar(d["phot_x"][j], d["phot_y"][j] / scale, yerr=d["phot_err"][j] / scale,
                         fmt="o", color=tableau[int(i_ind) % len(tableau)], ms=12 * ms_scale,
                         label=None, zorder=15, markeredgecolor="none",
@@ -236,9 +267,11 @@ def draw_sed_panel(ax, d, *, label_fs=30, tick_fs=30, legend_fs=30, ms_scale=1.0
         ax.set_ylim(*ylim)
     else:
         # Scale off the binned data and photometry, so noisy raw edges don't set it.
+        # Upper limits count at the limit, so a negative flux does not stretch the axis.
         valid_y = d["bf"][np.isfinite(d["bf"])] if "bf" in d else np.array([])
-        if "phot_y" in d and np.any(np.isfinite(d["phot_y"])):
-            py = d["phot_y"][np.isfinite(d["phot_y"])]
+        phot_y = phot_plot_y if phot_plot_y is not None else d.get("phot_y")
+        if phot_y is not None and np.any(np.isfinite(phot_y)):
+            py = phot_y[np.isfinite(phot_y)]
             valid_y = np.concatenate([valid_y, py]) if len(valid_y) else py
         if len(valid_y) > 0:
             ymin = np.percentile(valid_y, 1) / scale
@@ -247,6 +280,25 @@ def draw_sed_panel(ax, d, *, label_fs=30, tick_fs=30, legend_fs=30, ms_scale=1.0
             ax.set_ylim(ymin - 0.2 * yrange, ymax + 0.5 * yrange)
             if ymin > 0 and (ymin / yrange) < 0.5:
                 ax.set_ylim(bottom=0)
+
+    # D. Upper limits: a bar at the limit and an arrow pointing down, in the band's colour.
+    #    The arrow is UPPER_LIMIT_ARROW of the panel height, shortened (to no less than half
+    #    of that) to keep its head inside the panel; failing that, an automatic y range is
+    #    extended down to it.
+    if is_limit is not None and is_limit.any():
+        tableau = _cycle_colors()
+        y0, y1 = ax.get_ylim()
+        span = abs(y1 - y0)
+        full, pad = UPPER_LIMIT_ARROW * span, 0.02 * span
+        for j in np.nonzero(is_limit)[0]:
+            top = phot_plot_y[j] / scale
+            length = min(full, max(top - y0 - pad, 0.5 * full))
+            if ylim is None and top - length - pad < ax.get_ylim()[0]:
+                ax.set_ylim(bottom=top - length - pad)
+            c = tableau[int(np.atleast_1d(d["phot_idx"])[j]) % len(tableau)]
+            ax.errorbar(d["phot_x"][j], top, yerr=length, uplims=True,
+                        fmt="_", color=c, ms=12 * ms_scale, markeredgewidth=2.5 * lw_scale,
+                        elinewidth=1.5 * lw_scale, capsize=5 * ms_scale, label=None, zorder=15)
 
 
 def draw_filter_panel(ax, curves, *, label_fs=30, tick_fs=30, letter_fs=30, lw_scale=1.0,

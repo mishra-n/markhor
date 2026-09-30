@@ -4,6 +4,9 @@
   The target's SExtractor segment is reprojected (nearest pixel) onto a cutout of each
   band; the background is the sigma-clipped median of the segmentation-background
   (seg == 0) pixels of the cutout and the flux error is its scatter times sqrt(npix).
+* ``count_rate_to_fnu``: the signed flux density [uJy] of a count rate, on exactly the
+  calibration ``ab_mag`` uses, so that a band with flux <= 0 (no magnitude) still has a
+  flux +- error.
 * ``galactic_extinction``: A_lambda per band from CUBS_allspec or the config.
 * ``emission_line_correction``: port of photometry/emission_line_correct_photometry.py.
 """
@@ -29,6 +32,16 @@ BKG_SEED = 42
 CUTOUT_PAD_PIX = 10
 MIN_BKG_PIX = 100
 HEADER_ZP_KEYS = ("MAGZP", "MAGZPT", "MAGZERO", "ZP", "ZEROPOINT")   # :138
+
+# m_AB = -2.5 log10(f_nu / 1 uJy) + 23.9, i.e. 1 uJy = 1e-29 erg/s/cm2/Hz.
+UJY_AB_ZP = 23.9
+# ab_mag's photflam form, -2.5 log10(cr PHOTFLAM) - 5 log10(PHOTPLAM) - 2.408, is
+# m_AB = -2.5 log10(f_nu) - 48.60 with f_nu = cr PHOTFLAM PHOTPLAM^2 / c, its constant
+# 2.5 log10(c) - 48.60 = -2.40795 (c = 2.99792458e18 A/s) rounded to -2.408. The fluxes
+# use the c of the rounded constant, 2.99778e18 A/s, so that they give back mag_ab
+# exactly; the exact c would make them 5.2e-5 mag fainter than the magnitudes.
+PHOTFLAM_AB_CONST = -2.408
+C_PHOTFLAM_ANG_PER_S = 10.0 ** ((PHOTFLAM_AB_CONST + 48.60) / 2.5)
 
 
 def bkg_stats(pixels, sigma, max_sample=MAX_BKG_SAMPLE, seed=BKG_SEED):
@@ -85,6 +98,42 @@ def ab_mag(count_rate, header, mag_method, zp=None):
     raise ValueError("unknown mag_method '{}'".format(mag_method))
 
 
+def fnu_per_count_rate(header, mag_method, zp=None):
+    """uJy per unit count rate on ``ab_mag``'s calibration; nan if the calibration is missing.
+
+    zeropoint / header_zp: 10^(-0.4 (zp - 23.9)), header_zp taking the first of
+    HEADER_ZP_KEYS as ab_mag does; photflam: PHOTFLAM PHOTPLAM^2 / c in uJy
+    (see C_PHOTFLAM_ANG_PER_S).
+    """
+    if mag_method == "photflam":
+        photflam, photplam = header.get("PHOTFLAM"), header.get("PHOTPLAM")
+        if photflam is None or photplam is None:
+            return np.nan
+        return float(photflam) * float(photplam) ** 2 / C_PHOTFLAM_ANG_PER_S * 1e29
+    if mag_method == "zeropoint":
+        if zp is None:
+            return np.nan
+        return 10.0 ** (-0.4 * (float(zp) - UJY_AB_ZP))
+    if mag_method == "header_zp":
+        for kw in HEADER_ZP_KEYS:
+            if kw in header:
+                return 10.0 ** (-0.4 * (float(header[kw]) - UJY_AB_ZP))
+        return np.nan
+    raise ValueError("unknown mag_method '{}'".format(mag_method))
+
+
+def count_rate_to_fnu(cr, header, mag_method, zp=None):
+    """Signed f_nu [uJy] of a count rate (scalar or array); errors convert the same way.
+
+    Linear, so the sign is kept and a non-detection keeps its flux +- error. For cr > 0,
+    -2.5 log10(f_nu) + 23.9 equals ``ab_mag(cr, header, mag_method, zp)`` to rounding.
+    """
+    factor = fnu_per_count_rate(header, mag_method, zp)
+    if np.ndim(cr) == 0:
+        return float(cr) * factor
+    return np.asarray(cr, dtype=float) * factor
+
+
 def cutout_bounds(wcs, shape, ra, dec, size_arcsec):
     """(x0, x1, y0, y1) of a ~``size_arcsec`` window around (ra, dec), clipped to the image
     (run_multiband_photometry_v4.py:263-280)."""
@@ -106,6 +155,10 @@ def segment_photometry(data, header, wcs, seg_data, seg_wcs, seg_id, ra, dec, si
     ``wcs`` places this band on the segmentation map's sky frame (pass the
     astrometry-corrected WCS). Returns a dict with the count rate and its error, the AB
     magnitude, the background, and the cutout (``cut``, ``mask``, ``bkg_mask``) for plots.
+
+    ``flux_err`` and the magnitude are nan when the flux is <= 0; ``fnu_ujy`` and
+    ``fnu_ujy_err`` (count_rate_to_fnu) are the signed flux and an error that is defined
+    for any sign of the flux.
     """
     x0, x1, y0, y1 = cutout_bounds(wcs, data.shape, ra, dec, size_arcsec)
     cut = data[y0:y1, x0:x1]
@@ -128,10 +181,14 @@ def segment_photometry(data, header, wcs, seg_data, seg_wcs, seg_id, ra, dec, si
         mag_err = 2.5 / np.log(10.0) * cr_err / cr
     else:
         cr_err, mag_err = np.nan, np.nan
+    # the same error for any sign of the flux (identical to cr_err when cr > 0)
+    cr_err_any = std * conv * math.sqrt(npix) if (std > 0 and npix > 0) else np.nan
+    fnu_factor = fnu_per_count_rate(header, mag_method, zp)
     return {"flux": cr, "flux_err": cr_err, "mag_ab": mag, "mag_ab_err": mag_err,
             "npix": npix, "bkg_per_pix": med, "bkg_std": std, "conv": conv,
             "note": "; ".join([info] + notes), "cut": cut, "cut_wcs": cut_wcs,
-            "mask": mask, "bkg_mask": seg_cut == 0, "bounds": (x0, x1, y0, y1)}
+            "mask": mask, "bkg_mask": seg_cut == 0, "bounds": (x0, x1, y0, y1),
+            "fnu_ujy": cr * fnu_factor, "fnu_ujy_err": cr_err_any * fnu_factor}
 
 
 def galactic_extinction(band, source, catalog_a=None):

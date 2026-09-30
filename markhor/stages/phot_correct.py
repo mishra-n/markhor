@@ -7,7 +7,20 @@
 3. Peg: offset = m_corr[reference] - m_corr[via] is added to photometry.peg.apply_to;
    errors are unchanged (photometry/peg_f814w.py).
 
-Writes phot_bagpipes.csv (mag_final is what bagpipes fits) and peg_check.json.
+The same corrections act multiplicatively on the signed fluxes of phot_raw.csv, so a band
+with flux <= 0 (whose magnitudes are nan) keeps a flux +- error for bagpipes.photometry: flux:
+
+    fnu_corr_ujy  = fnu_dered_ujy 10^(-0.4 emline_corr); the error scales the same way,
+                    plus |fnu_corr_ujy| 0.4 ln10 emline_corr_err in quadrature
+    fnu_final_ujy = fnu_corr_ujy 10^(-0.4 peg_offset); the error scales the same way
+
+For a positive flux, -2.5 log10(fnu_final_ujy) + 23.9 = mag_final and the relative
+errors match. The peg offset itself still comes from the via and reference magnitudes;
+when either band has no magnitude (flux <= 0) the peg is not possible: peg_check.json
+records ``peg_possible: false``, no band is shifted, and a warning is logged.
+
+Writes phot_bagpipes.csv (bagpipes fits mag_final or fnu_final_ujy, per
+bagpipes.photometry) and peg_check.json.
 """
 
 import numpy as np
@@ -16,9 +29,32 @@ from markhor import peg_check
 from markhor.filters import load_filter
 from markhor.photometry import emission_line_correction
 
+FLUX_IN = ("fnu_dered_ujy", "fnu_dered_ujy_err")      # from phot_raw.csv
+LN10_OVER_2P5 = 0.4 * np.log(10.0)                     # d ln f / d mag (absolute value)
+
+
+def has_fluxes(table):
+    """True if the phot_raw table carries the dereddened flux columns."""
+    return all(c in table.columns for c in FLUX_IN)
+
+
+def correct_flux(fnu, fnu_err, dmag, dmag_err=0.0):
+    """A magnitude correction ``dmag`` (+- ``dmag_err``) applied to signed fluxes.
+
+    Returns (f 10^(-0.4 dmag), err): the flux error is scaled by the same factor and the
+    correction's own error is added in quadrature relative to |f|,
+    |f 10^(-0.4 dmag)| 0.4 ln10 dmag_err, as the magnitude errors add.
+    """
+    k = 10.0 ** (-0.4 * np.asarray(dmag, dtype=float))
+    f = np.asarray(fnu, dtype=float) * k
+    err = np.hypot(np.asarray(fnu_err, dtype=float) * k,
+                   np.abs(f) * LN10_OVER_2P5 * np.asarray(dmag_err, dtype=float))
+    return f, err
+
 
 def emission_lines(ctx, table, curves):
-    """Add ew_in_band, emline_corr, mag_ab_corr(_err) to the phot_raw table in place."""
+    """Add ew_in_band, emline_corr(_err), mag_ab_corr(_err) to the phot_raw table in place,
+    and fnu_corr_ujy(_err) when it has fluxes."""
     corr = np.zeros(len(table))
     corr_err = np.zeros(len(table))
     ew_band = np.zeros(len(table))
@@ -41,14 +77,22 @@ def emission_lines(ctx, table, curves):
         ctx.log.info("photometry.emline_correction is false: no emission-line correction")
     table["ew_in_band"] = ew_band
     table["emline_corr"] = corr
+    table["emline_corr_err"] = corr_err
     table["mag_ab_corr"] = table["mag_ab_dered"] + corr
     table["mag_ab_corr_err"] = np.hypot(table["mag_ab_dered_err"], corr_err)
+    if has_fluxes(table):
+        f, e = correct_flux(table["fnu_dered_ujy"].values, table["fnu_dered_ujy_err"].values,
+                            corr, corr_err)
+        table["fnu_corr_ujy"] = f
+        table["fnu_corr_ujy_err"] = e
     for band, c, e, w in zip(table["band"], corr, corr_err, ew_band):
         ctx.log.info("%-11s EW in band %7.2f A  correction %+.4f +- %.4f mag", band, w, c, e)
 
 
 def run_check(ctx, table, curves):
-    """The peg_check.json record, or a 'skipped' record when peg.reference is null."""
+    """The peg_check.json record: a 'skipped' record when peg.reference is null, a
+    'not possible' one (peg_possible false) when the via or reference band has no
+    magnitude, else markhor.peg_check.check_peg's record plus peg_possible true."""
     cfg = ctx.cfg
     peg = cfg.photometry.peg
     ref, via = peg.reference, peg.via
@@ -57,14 +101,14 @@ def run_check(ctx, table, curves):
                 "template_mean": None, "template_spread": None, "compare_curves": None,
                 "measured_offset": None, "tolerance_mag": peg.check.tolerance_mag,
                 "passed": None, "verdict": "skipped: photometry.peg.reference is null (no peg)",
-                "peg_enabled": False}
+                "peg_enabled": False, "peg_possible": None}
     if via is None:
         raise ValueError("photometry.peg.via must be set when photometry.peg.reference is")
     mags = dict(zip(table["band"], table["mag_ab_corr"]))
+    unmeasured = [b for b in (via, ref) if not np.isfinite(mags[b])]
+    if unmeasured:
+        return not_possible_record(cfg, table, unmeasured)
     measured = float(mags[ref] - mags[via])
-    if not np.isfinite(measured):
-        raise RuntimeError("no {} - {} offset: magnitudes {:.3f}, {:.3f} (see photometry/phot_raw.csv)"
-                           .format(ref, via, mags[ref], mags[via]))
     root = peg_check.pyobs_root(ctx.settings)
     templates = {name: peg_check.load_template(name, root) for name in peg.check.templates}
     cc = peg.check.compare_curves
@@ -74,6 +118,7 @@ def run_check(ctx, table, curves):
     rec = peg_check.check_peg(templates, cfg.z, via, ref, curves[via], curves[ref], measured,
                               peg.check.tolerance_mag, compare=compare or None,
                               peg_enabled=bool(peg.enabled))
+    rec["peg_possible"] = True
     for name, col in rec["templates"].items():
         extra = ""
         if rec["compare_curves"]:
@@ -82,18 +127,45 @@ def run_check(ctx, table, curves):
     return rec
 
 
+def not_possible_record(cfg, table, bands):
+    """The peg_check.json record when a via/reference band has no magnitude (flux <= 0)."""
+    peg = cfg.photometry.peg
+    rows = table.set_index("band")
+    what = []
+    for b in bands:
+        if "fnu_corr_ujy" in rows.columns:
+            what.append("{} f_nu = {:.3g} +- {:.3g} uJy".format(
+                b, rows.at[b, "fnu_corr_ujy"], rows.at[b, "fnu_corr_ujy_err"]))
+        else:
+            what.append("{} mag_ab_corr = {}".format(b, rows.at[b, "mag_ab_corr"]))
+    verdict = ("not possible: the {} - {} offset needs both magnitudes, and {} has none "
+               "(flux <= 0: {}); no peg applied").format(
+        peg.reference, peg.via, " and ".join(bands), "; ".join(what))
+    return {"z": cfg.z, "via": peg.via, "reference": peg.reference, "templates": None,
+            "template_mean": None, "template_spread": None, "compare_curves": None,
+            "measured_offset": None, "tolerance_mag": peg.check.tolerance_mag,
+            "passed": None, "verdict": verdict, "peg_enabled": bool(peg.enabled),
+            "peg_possible": False}
+
+
 def run(ctx):
     import pandas as pd
 
     cfg = ctx.cfg
     peg = cfg.photometry.peg
     table = pd.read_csv(str(ctx.require("photometry", "table")), float_precision="round_trip")
+    fluxes = has_fluxes(table)
+    if not fluxes:
+        ctx.log.warning("photometry/phot_raw.csv has no %s columns (written before they existed): "
+                        "no flux columns here; rerun photometry to get them", ", ".join(FLUX_IN))
     curves = {b: load_filter(cfg.band(b).filter_curve, name=b) for b in table["band"]}
     emission_lines(ctx, table, curves)
 
     rec = run_check(ctx, table, curves)
     ctx.write_json("peg_check", rec)
-    if rec["passed"] is False:
+    if rec["peg_possible"] is False:
+        ctx.log.warning("peg: %s", rec["verdict"])
+    elif rec["passed"] is False:
         if peg.check.on_fail == "error":
             if ctx.product("table").exists():      # never leave an earlier table for sed_fit
                 ctx.product("table").unlink()
@@ -104,7 +176,7 @@ def run(ctx):
 
     offset = np.zeros(len(table))
     pegged = np.zeros(len(table), dtype=bool)
-    if peg.enabled and peg.reference is not None:
+    if peg.enabled and peg.reference is not None and rec["peg_possible"]:
         targets = [b for b in cfg.peg_apply_to if b != peg.reference]
         if len(targets) != len(cfg.peg_apply_to):
             ctx.log.warning("photometry.peg.apply_to lists the reference %s; it is not shifted",
@@ -117,8 +189,19 @@ def run(ctx):
     table["pegged"] = pegged
     table["mag_final"] = table["mag_ab_corr"] + offset
     table["mag_final_err"] = table["mag_ab_corr_err"]
+    if fluxes:
+        f, e = correct_flux(table["fnu_corr_ujy"].values, table["fnu_corr_ujy_err"].values, offset)
+        table["fnu_final_ujy"] = f
+        table["fnu_final_ujy_err"] = e
+        for band, fb, eb in zip(table["band"], f, e):
+            ctx.log.info("%-11s f_nu final %.4g +- %.4g uJy (S/N %.1f)", band, fb, eb,
+                         fb / eb if eb > 0 else np.nan)
     table.to_csv(str(ctx.product("table")), index=False)
 
-    return {"peg_check": rec,
-            "mag_final": {b: round(float(m), 4) for b, m in zip(table["band"], table["mag_final"])},
-            "emline_corr": {b: round(float(c), 4) for b, c in zip(table["band"], table["emline_corr"])}}
+    out = {"peg_check": rec,
+           "mag_final": {b: round(float(m), 4) for b, m in zip(table["band"], table["mag_final"])},
+           "emline_corr": {b: round(float(c), 4) for b, c in zip(table["band"], table["emline_corr"])}}
+    if fluxes:
+        out["fnu_final_ujy"] = {b: float("{:.6g}".format(f))
+                                for b, f in zip(table["band"], table["fnu_final_ujy"])}
+    return out

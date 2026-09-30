@@ -468,6 +468,8 @@ def load_config(path):
         errors.append("spectrum.extraction 'circle' needs spectrum.aperture_kpc")
     if data["reddening"].get("source") not in ("catalog", "table"):
         errors.append("reddening.source must be 'catalog' or 'table'")
+    if data["bagpipes"].get("photometry") not in ("mag", "flux"):
+        errors.append("bagpipes.photometry must be 'mag' or 'flux'")
     if data["photometry"]["peg"]["check"].get("on_fail") not in ("warn", "error"):
         errors.append("photometry.peg.check.on_fail must be 'warn' or 'error'")
 

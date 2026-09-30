@@ -131,7 +131,10 @@ lines:
     seed: 42
 
 bagpipes:
-  photometry: mag         # mag: fit mag_final | flux: fit signed fluxes (non-detections as flux +- err)
+  # flux: fit the signed fnu_final_ujy (non-detections enter as flux +- error); identical to
+  # mag for detected bands (to ~1e-14). mag: fit mag_final (fails on a band with flux <= 0).
+  # Field files written by `markhor field build` set flux.
+  photometry: mag
   use_spectrum: true
   wave_range: null        # [lo, hi] observed VACUUM Angstrom of the spectrum that is fitted; null: all valid pixels
   err_scale: 1.15         # multiplies the spectrum errors before fitting
