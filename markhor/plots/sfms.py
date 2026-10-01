@@ -173,18 +173,25 @@ def reddening_line(red):
 
         E(B-V)_gas = 0.12 +0.05/-0.04 (Halpha/Hbeta)
 
-    marked "(low S/N)" or "(< Case B)" by its flag.
+    marked "(low S/N)" or "(< Case B)" by its flag, and "(Halpha calib. extrap.)" when a line's
+    calibration is extrapolated past the fitted spectrum.
     """
     p = (red or {}).get("ebv")
     if not p:
         return None
     text = r"$E(B-V)_{{\rm gas}} = {:.2f}^{{+{:.2f}}}_{{-{:.2f}}}$ (H$\alpha$/H$\beta$)".format(
         p["p50"], p["p84"] - p["p50"], p["p50"] - p["p16"])
-    flag = red.get("flag")
-    if flag == "low_snr":
-        text += " (low S/N)"
-    elif flag == "unphysical":
-        text += r" ($<$ Case B)"
+    flag = str(red.get("flag") or "")
+    notes = []
+    if flag.startswith("low_snr"):
+        notes.append("low S/N")
+    elif flag.startswith("unphysical"):
+        notes.append(r"$<$ Case B")
+    if flag.endswith("+extrapolated"):
+        notes.append(r"H$\alpha$ calib.\ extrap." if "Halpha" in (red.get("calib_extrapolated") or [])
+                     else r"calib.\ extrap.")
+    if notes:
+        text += " ({})".format("; ".join(notes))
     return text
 
 

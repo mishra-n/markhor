@@ -175,7 +175,7 @@ def dust_correction(method, recipe_line, lines, flux, sed, cfg_sfr, tied_to, eta
     return av, record
 
 
-def reddening(lines, flux, tied_to, min_snr, snr_flux=None):
+def reddening(lines, flux, tied_to, min_snr, snr_flux=None, extrapolated=()):
     """The gas reddening from Halpha/Hbeta, whenever both lines are fitted and untied --
     whichever dust correction the SFR used (dust_correction).
 
@@ -184,7 +184,9 @@ def reddening(lines, flux, tied_to, min_snr, snr_flux=None):
     unfloored, and A_V = 4.05 E(B-V). flag: ``low_snr`` when either line's measured S/N
     (``snr_flux``, before the absorption correction; default ``flux``) is below ``min_snr``
     (sfr.min_snr_decrement), else ``unphysical`` when the ratio's p84 is below Case B, else
-    ``ok``. None without both lines.
+    ``ok``; ``+extrapolated`` is appended when either line's calibration is extrapolated past
+    the fitted spectrum (``extrapolated``: the lines outside the calib domain), e.g. Halpha
+    beyond a bagpipes.wave_range that stops short of it. None without both lines.
     """
     if any(n not in lines or tied_to.get(n) for n in ("Halpha", "Hbeta")):
         return None
@@ -203,6 +205,9 @@ def reddening(lines, flux, tied_to, min_snr, snr_flux=None):
         flag = "unphysical"
     else:
         flag = "ok"
+    outside = [n for n in ("Halpha", "Hbeta") if n in set(extrapolated)]
+    if outside:
+        flag += "+extrapolated"
     return {
         "lines": ["Halpha", "Hbeta"], "law": "calzetti", "r_v": S.R_V_CALZETTI,
         "ratio": rp, "ratio_case_b": case_b,
@@ -210,8 +215,22 @@ def reddening(lines, flux, tied_to, min_snr, snr_flux=None):
         "snr": snrs, "min_snr": float(min_snr),
         "p_below_case_b": float(np.mean(ratio[finite] < case_b)) if finite.any() else None,
         "frac_invalid": float(np.mean(~finite)),
+        "calib_extrapolated": outside,
         "flag": flag,
     }
+
+
+def calib_extrapolated(post, lines):
+    """Lines whose calibration factor calib_lines evaluated outside the calibration's domain
+    (the fitted spectrum's first and last pixel); none for an identity calibration."""
+    if "domain" not in post or "wave_obs_vac" not in post:
+        return []
+    lo, hi = (float(x) for x in np.asarray(post["domain"]))
+    calib = np.asarray(post.get("calib", np.ones(1)), dtype=float)
+    if hi - lo < 100.0 or np.all(calib == 1.0):
+        return []
+    wave = np.asarray(post["wave_obs_vac"], dtype=float)
+    return [n for n, w in zip(lines, wave) if not lo <= w <= hi]
 
 
 def _bagpipes_eta(cfg, log):
@@ -253,7 +272,8 @@ def run(ctx):
     line = S.choose_recipe(lines, scfg.recipe)
     av, dust = dust_correction(scfg.dust, line, lines, flux, sed, scfg, tied_to,
                                _bagpipes_eta(cfg, ctx.log), ctx.log, snr_flux=flux_meas)
-    red = reddening(lines, flux, tied_to, float(scfg.min_snr_decrement), snr_flux=flux_meas)
+    red = reddening(lines, flux, tied_to, float(scfg.min_snr_decrement), snr_flux=flux_meas,
+                    extrapolated=calib_extrapolated(post, lines))
     if red is not None:
         ctx.log.info("Halpha/Hbeta %s (Case B %.2f): E(B-V)_gas %s [%s; S/N %.1f, %.1f]",
                      _fmt(red["ratio"]), red["ratio_case_b"], _fmt(red["ebv"]), red["flag"],
