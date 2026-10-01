@@ -191,6 +191,36 @@ def segment_photometry(data, header, wcs, seg_data, seg_wcs, seg_id, ra, dec, si
             "fnu_ujy": cr * fnu_factor, "fnu_ujy_err": cr_err_any * fnu_factor}
 
 
+# An EW-based line correction is replaced by the flux-based one when it is EW_CAP_FACTOR times
+# larger and larger by EW_CAP_MARGIN in line/continuum ratio: the EW then rests on a continuum
+# the line fit could not measure ([target]: [OII] at the MUSE blue edge, EW 3500 A).
+EW_CAP_FACTOR = 5.0
+EW_CAP_MARGIN = 0.3
+C_AA = 2.99792458e18
+
+
+def line_flux_ratio(filt, wave_obs, flux, fnu_ujy):
+    """Line/continuum ratio of a band from the line fluxes and the band's measured flux.
+
+    The lines add sum(F T lam) / int(T lam dlam) to the photon-weighted band f_lambda, which the
+    measured AB flux puts at f_nu c int(T/lam dlam) / int(T lam dlam): their share of the band is
+    frac = sum(F T lam) / (f_nu c int T/lam dlam), and the ratio to the continuum frac / (1 - frac).
+    Needs no continuum, but rests on the MUSE-to-photometry flux scale; NaN when the band flux is
+    not positive or the lines would carry all of it.
+    """
+    wave_obs = np.asarray(wave_obs, dtype=float)
+    flux = np.asarray(flux, dtype=float)
+    fnu = float(fnu_ujy) * 1e-29
+    if not (np.isfinite(fnu) and fnu > 0):
+        return float("nan")
+    t = filt.at(wave_obs)
+    denom = fnu * C_AA * float(_trapz(filt.trans / filt.wave, filt.wave))
+    frac = float(np.nansum(flux * t * wave_obs) / denom)
+    if not 0.0 <= frac < 1.0:
+        return float("nan")
+    return frac / (1.0 - frac)
+
+
 def galactic_extinction(band, source, catalog_a=None):
     """(A_lambda, provenance) of a band.
 

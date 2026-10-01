@@ -27,7 +27,7 @@ import numpy as np
 
 from markhor import peg_check
 from markhor.filters import load_filter
-from markhor.photometry import emission_line_correction
+from markhor.photometry import EW_CAP_FACTOR, EW_CAP_MARGIN, emission_line_correction, line_flux_ratio
 
 FLUX_IN = ("fnu_dered_ujy", "fnu_dered_ujy_err")      # from phot_raw.csv
 LN10_OVER_2P5 = 0.4 * np.log(10.0)                     # d ln f / d mag (absolute value)
@@ -58,6 +58,7 @@ def emission_lines(ctx, table, curves):
     corr = np.zeros(len(table))
     corr_err = np.zeros(len(table))
     ew_band = np.zeros(len(table))
+    method = np.array(["ew"] * len(table), dtype=object)
     if ctx.cfg.photometry.emline_correction:
         import pandas as pd
         ews = pd.read_csv(str(ctx.require("linefit", "ews")), float_precision="round_trip")
@@ -69,12 +70,28 @@ def emission_lines(ctx, table, curves):
         ew_err = 0.5 * (ews["ew_obs_err_lo"].values + ews["ew_obs_err_hi"].values)
         ctx.log.info("emission lines: %s", ", ".join("{} {:.1f} A (EW {:.2f} A)".format(
             r.line, r.wave_obs, r.ew_obs) for r in ews.itertuples()))
+        has_flux = "fnu_ujy" in table.columns and "flux" in ews.columns
         for i, band in enumerate(table["band"]):
             corr[i], corr_err[i], ew_band[i] = emission_line_correction(
                 curves[band], ews["wave_obs"].values, ews["ew_obs"].values, ew_err,
                 norm=ctx.cfg.photometry.emline_norm)
+            if not has_flux or corr[i] <= 0:
+                continue
+            r_ew = 10.0 ** (corr[i] / 2.5) - 1.0
+            r_flux = line_flux_ratio(curves[band], ews["wave_obs"].values, ews["flux"].values,
+                                     table["fnu_ujy"].iloc[i])
+            if np.isfinite(r_flux) and r_ew > EW_CAP_FACTOR * r_flux and r_ew - r_flux > EW_CAP_MARGIN:
+                new = 2.5 * np.log10(1.0 + r_flux)
+                ctx.log.warning("%s: the EW-based line correction %+.3f mag (line/continuum %.2f) is %.0fx "
+                                "the flux-based %.3f (%.3f): the EW rests on an unmeasured continuum; "
+                                "using the flux-based correction %+.3f mag", band, corr[i], r_ew,
+                                r_ew / r_flux, r_flux, new, new)
+                corr_err[i] = corr_err[i] * new / corr[i]
+                corr[i] = new
+                method[i] = "flux (EW {:.2f} vs flux {:.3f})".format(r_ew, r_flux)
     else:
         ctx.log.info("photometry.emline_correction is false: no emission-line correction")
+    table["emline_method"] = method
     table["ew_in_band"] = ew_band
     table["emline_corr"] = corr
     table["emline_corr_err"] = corr_err
