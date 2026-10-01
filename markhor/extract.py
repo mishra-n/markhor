@@ -29,7 +29,8 @@ from markhor import lines
 FLAM = u.erg / u.s / u.cm ** 2 / u.AA
 FLAM_STR = "erg/s/cm2/Angstrom"
 
-VALID_SPAXEL_MODES = ("stat", "none")
+VALID_SPAXEL_MODES = ("stat", "stat_edge", "none")
+STAT_MODES = ("stat", "stat_edge")   # modes that mask spaxels without valid data
 
 # Strong lines behind the spectrum stage's bkg_fraction_at_lines guard, used when the
 # spectrum covers them.
@@ -135,7 +136,7 @@ def sky_to_pixel(wcs, ra, dec):
 # ---------------------------------------------------------------------------
 
 def valid_spaxels_mode(cfg):
-    """``muse.valid_spaxels`` as 'stat' or 'none' (a YAML null or false counts as 'none')."""
+    """``muse.valid_spaxels`` as 'stat', 'stat_edge' or 'none' (a YAML null or false counts as 'none')."""
     mode = cfg.muse.get("valid_spaxels", "stat")
     if mode is None or mode is False:
         return "none"

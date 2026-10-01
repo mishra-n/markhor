@@ -52,7 +52,7 @@ def run(ctx):
 
     mode = extract.valid_spaxels_mode(cfg)
     valid = None
-    if mode == "stat":
+    if mode in extract.STAT_MODES:
         valid = extract.valid_spaxels(info, log=ctx.log)
 
     wcs, offset = _muse_wcs(ctx, info.wcs)
@@ -99,7 +99,7 @@ def run(ctx):
     clean = annulus & (seg_on_muse == 0)
     n_gal_invalid = n_ann_invalid = None
     if valid is not None:
-        galaxy, n_gal_invalid = _drop_invalid_galaxy(ctx, galaxy, valid)
+        galaxy, n_gal_invalid = _drop_invalid_galaxy(ctx, galaxy, valid, edge_ok=(mode == "stat_edge"))
         n_ann_invalid = int(np.count_nonzero(clean & ~valid))
         clean = clean & valid
     ctx.log.info("galaxy: %d spaxels (%s, segment %d); annulus: %d spaxels, %d clean%s",
@@ -191,16 +191,17 @@ def _centre_segment(seg_on_muse, cx, cy):
     return None
 
 
-def _drop_invalid_galaxy(ctx, galaxy, valid):
+def _drop_invalid_galaxy(ctx, galaxy, valid, edge_ok=False):
     """(galaxy & valid, number dropped). Warns on any dropped spaxel and raises when more
-    than MAX_GAL_INVALID_FRAC of the aperture is invalid."""
+    than MAX_GAL_INVALID_FRAC of the aperture is invalid, unless ``edge_ok``
+    (muse.valid_spaxels: stat_edge, for a target known to straddle the cube's edge)."""
     n_total = int(np.count_nonzero(galaxy))
     n_bad = int(np.count_nonzero(galaxy & ~valid))
     if n_bad:
         frac = n_bad / float(n_total)
         msg = ("{} of the {} galaxy-aperture spaxels ({:.1%}) hold no valid data (STAT = 0 or "
                "non-finite: off the exposure footprint)".format(n_bad, n_total, frac))
-        if frac > MAX_GAL_INVALID_FRAC:
+        if frac > MAX_GAL_INVALID_FRAC and not edge_ok:
             raise RuntimeError(msg + "; that is more than {:.0%} of the aperture. Is the target "
                                "at the edge of the cube? (muse.valid_spaxels: none keeps every "
                                "spaxel)".format(MAX_GAL_INVALID_FRAC))

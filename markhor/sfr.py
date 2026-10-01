@@ -170,17 +170,25 @@ def ebv_from_decrement(flux_red, flux_blue, red, blue, r_v=R_V_CALZETTI):
 # recipe and decrement choice
 # ---------------------------------------------------------------------------
 
+RECIPE_ORDER = ("Halpha", "Hbeta", "Hgamma", "Hdelta")
+
+
 def choose_recipe(lines, recipe="auto"):
-    """The SFR line: Halpha if it was fitted, else Hbeta ('auto'), or the one requested."""
+    """The SFR line: the first fitted Balmer line of RECIPE_ORDER ('auto'), or the one requested.
+
+    Hgamma and Hdelta are the fallback when Halpha is out of range and Hbeta was not fitted
+    (e.g. on a sky line); every Balmer line goes through its Case B ratio to Halpha.
+    """
     lines = list(lines)
     if recipe == "auto":
-        for name in ("Halpha", "Hbeta"):
+        for name in RECIPE_ORDER:
             if name in lines:
                 return name
-        raise ValueError("sfr.recipe auto needs Halpha or Hbeta among the lines {}".format(lines))
-    name = {"halpha": "Halpha", "hbeta": "Hbeta"}.get(str(recipe).lower())
+        raise ValueError("sfr.recipe auto needs a Balmer line ({}) among the lines {}".format(
+            ", ".join(RECIPE_ORDER), lines))
+    name = {n.lower(): n for n in RECIPE_ORDER}.get(str(recipe).lower())
     if name is None:
-        raise ValueError("sfr.recipe must be auto, halpha or hbeta (got {!r})".format(recipe))
+        raise ValueError("sfr.recipe must be auto, halpha, hbeta, hgamma or hdelta (got {!r})".format(recipe))
     if name not in lines:
         raise ValueError("sfr.recipe {} but {} is not among the lines {}".format(
             recipe, name, lines))

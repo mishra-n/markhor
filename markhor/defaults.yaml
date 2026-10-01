@@ -33,7 +33,10 @@ muse:
   notch: null             # [lo, hi] observed Angstrom blanked by the AO notch filter; null if none
   lsf: muse_udf           # line-spread function: Bacon+17 UDF FWHM(lambda) polynomial
   # stat: spaxels need finite DATA and STAT > 0 (most planes) to enter the galaxy segment,
-  # the background annulus or the white light; none: legacy behaviour (every spaxel).
+  # the background annulus or the white light; the spectrum stage stops when more than 10% of
+  # the galaxy segment is invalid. stat_edge: the same masks, but a segment that straddles the
+  # cube's edge is extracted from its valid part (warning) -- set it per target. none: legacy
+  # behaviour (every spaxel).
   valid_spaxels: stat
 
 segmap:
@@ -197,7 +200,7 @@ calib_lines:
   seed: 42
 
 sfr:
-  recipe: auto            # auto (Halpha if fitted, else Hbeta) | halpha | hbeta
+  recipe: auto            # auto (the first fitted of Halpha, Hbeta, Hgamma, Hdelta) | halpha | hbeta | hgamma | hdelta
   dust: auto              # auto (Balmer decrement if S/N allows, else SED Av) | balmer | sed | none
   min_snr_decrement: 3.0
   # The recipe line's S/N below which the line SFR is an upper limit: log SFR of

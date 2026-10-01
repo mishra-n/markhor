@@ -22,7 +22,7 @@ MUSE = "muse"
 def muse_image(cfg, log=None):
     """(white light, WCS, number of spaxels set to NaN as invalid or None) of cfg.muse.cube."""
     valid = None
-    if extract.valid_spaxels_mode(cfg) == "stat":
+    if extract.valid_spaxels_mode(cfg) in extract.STAT_MODES:
         valid = extract.valid_spaxels(cfg.muse.cube, log=log)
     data, wcs = A.muse_whitelight(cfg.muse.cube, valid=valid)
     n_invalid = None if valid is None else int(np.count_nonzero(~valid))
@@ -65,8 +65,10 @@ def field_hash(cfg):
     import json
     ast = cfg.to_dict().get("astrometry") or {}
     ast = {k: v for k, v in ast.items() if k != "source"}
+    # stat_edge masks the white light exactly as stat does
+    mode = extract.valid_spaxels_mode(cfg)
     payload = {"bands": [[b.key, b.image, b.hdu, bool(b.space)] for b in cfg.bands_list],
-               "muse": [cfg.muse.cube, cfg.muse.valid_spaxels], "astrometry": ast}
+               "muse": [cfg.muse.cube, "stat" if mode in extract.STAT_MODES else mode], "astrometry": ast}
     return hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
