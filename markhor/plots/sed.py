@@ -251,7 +251,9 @@ def draw_sed_panel(ax, d, *, label_fs=30, tick_fs=30, legend_fs=30, ms_scale=1.0
     ax.set_xlabel(LAMBDA_LABEL, fontsize=label_fs)
     ax.set_ylabel(FLAMBDA_LABEL, fontsize=label_fs)
     ax.set_xscale("log")
-    ax.legend(loc="upper right", frameon=False, fontsize=legend_fs)
+    # A framed legend: unframed, its black handles at ~9600 A read as spectrum points.
+    ax.legend(loc="upper right", frameon=True, framealpha=0.9, facecolor="white", edgecolor="0.8",
+              fontsize=legend_fs)
     ax.minorticks_on()
     interior_ticks(ax, labelsize=tick_fs)
 

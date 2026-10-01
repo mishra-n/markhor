@@ -242,8 +242,9 @@ def add_sfms(fig, gs_sfms, data):
                     label_fs=pt(30 * R_SED), tick_fs=pt(30 * R_SED),
                     legend_fs=pt(26 * R_SED), ms=pt(5 * R_SFMS), lw_scale=pt(R_SFMS),
                     auto_range=False)
-    if data.options.get("ism_annotation", True) and data.ism:
-        draw_ism_annotation(ax, data.ism, fontsize=pt(ISM_ANNOT_FS))
+    red = data.sfr.get("reddening") if isinstance(data.sfr, dict) else None
+    if data.options.get("ism_annotation", True) and (data.ism or red):
+        draw_ism_annotation(ax, data.ism, fontsize=pt(ISM_ANNOT_FS), reddening=red)
     return ax
 
 

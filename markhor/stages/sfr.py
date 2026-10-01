@@ -16,6 +16,10 @@ Dust (cfg.sfr.dust), applied per draw of calib_lines/line_posteriors.npz:
   none    no correction (what the pre-markhor analysis did).
   auto    balmer if the second line has S/N >= cfg.sfr.min_snr_decrement, else sed.
 
+Reddening: sfr.json ``reddening`` reports the gas E(B-V) from Halpha/Hbeta whenever both are
+fitted and untied, whichever dust the SFR used (the ratio, E(B-V) and A_V unfloored, the
+lines' S/N and a flag: ok | low_snr | unphysical; see ``reddening``).
+
 bagpipes quantities (A_V, M*) are taken per draw from the posterior sample whose calibration
 the draw used (line_posteriors.npz calib_index), when sed_posteriors.npz has one row per
 calibration sample. Otherwise they are drawn independently (seeded), or from a two-piece
@@ -161,6 +165,42 @@ def dust_correction(method, recipe_line, lines, flux, sed, cfg_sfr, tied_to, eta
     return av, record
 
 
+def reddening(lines, flux, tied_to, min_snr):
+    """The gas reddening from Halpha/Hbeta, whenever both lines are fitted and untied --
+    whichever dust correction the SFR used (dust_correction).
+
+    The draws' ratio F(Halpha)/F(Hbeta) (calibrated, absorption-corrected as calib_lines
+    wrote them) against Case B, E(B-V) on the Calzetti curve (markhor.sfr.ebv_from_decrement),
+    unfloored, and A_V = 4.05 E(B-V). flag: ``low_snr`` when either line is below
+    ``min_snr`` (sfr.min_snr_decrement), else ``unphysical`` when the ratio's p84 is below
+    Case B, else ``ok``. None without both lines.
+    """
+    if any(n not in lines or tied_to.get(n) for n in ("Halpha", "Hbeta")):
+        return None
+    fa = flux[:, lines.index("Halpha")]
+    fb = flux[:, lines.index("Hbeta")]
+    ebv, ratio = S.ebv_from_decrement(fa, fb, "Halpha", "Hbeta")
+    case_b = S.case_b_ratio("Halpha", "Hbeta")
+    finite = np.isfinite(ratio)
+    snrs = {"Halpha": float(S.snr(fa)), "Hbeta": float(S.snr(fb))}
+    rp = S.pct(ratio)
+    if not min(snrs.values()) >= min_snr:
+        flag = "low_snr"
+    elif rp is None or rp["p84"] < case_b:
+        flag = "unphysical"
+    else:
+        flag = "ok"
+    return {
+        "lines": ["Halpha", "Hbeta"], "law": "calzetti", "r_v": S.R_V_CALZETTI,
+        "ratio": rp, "ratio_case_b": case_b,
+        "ebv": S.pct(ebv), "av": S.pct(S.R_V_CALZETTI * ebv),
+        "snr": snrs, "min_snr": float(min_snr),
+        "p_below_case_b": float(np.mean(ratio[finite] < case_b)) if finite.any() else None,
+        "frac_invalid": float(np.mean(~finite)),
+        "flag": flag,
+    }
+
+
 def _bagpipes_eta(cfg, log):
     """bagpipes' birth-cloud factor on A_V for the nebular lines (1 unless set)."""
     dust = (cfg.raw["bagpipes"].get("fit_instructions") or {}).get("dust") or {}
@@ -197,6 +237,11 @@ def run(ctx):
     line = S.choose_recipe(lines, scfg.recipe)
     av, dust = dust_correction(scfg.dust, line, lines, flux, sed, scfg, tied_to,
                                _bagpipes_eta(cfg, ctx.log), ctx.log)
+    red = reddening(lines, flux, tied_to, float(scfg.min_snr_decrement))
+    if red is not None:
+        ctx.log.info("Halpha/Hbeta %s (Case B %.2f): E(B-V)_gas %s [%s; S/N %.1f, %.1f]",
+                     _fmt(red["ratio"]), red["ratio_case_b"], _fmt(red["ebv"]), red["flag"],
+                     red["snr"]["Halpha"], red["snr"]["Hbeta"])
     a_line = S.line_attenuation(line, av)
     dust["a_line"] = S.pct(a_line)
     logl = loglum[:, lines.index(line)]
@@ -233,6 +278,7 @@ def run(ctx):
         "calibration": "Kennicutt & Evans 2012 (Kroupa IMF); lines other than Halpha via "
                        "Case B ratios (markhor.lines.CASE_B)",
         "dust": dust,
+        "reddening": red,
         "loglum_line": S.pct(logl),
         "loglum_line_corr": S.pct(logl + 0.4 * a_line),
         "extra_scatter_dex": extra,
@@ -281,6 +327,8 @@ def run(ctx):
         "line": line, "dust": dust["method"], "line_snr": line_snr,
         "logsfr_line_limit": limit["logsfr"] if limit else None,
         "av_gas": dust["av_gas"], "logsfr_line": out["logsfr_line"],
+        "ebv_halpha_hbeta": red["ebv"] if red else None,
+        "ebv_flag": red["flag"] if red else None,
         "logsfr_sed": out["logsfr_sed"], "logmstar": logm,
         "logsfr_ms": logsfr_ms, "delta_ms": out["main_sequence"]["delta_ms"],
     }

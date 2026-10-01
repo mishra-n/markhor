@@ -168,11 +168,32 @@ DIAGRAM_LABELS = {"nii_bpt": "[NII]-BPT", "sii_bpt": "[SII]-BPT", "oi_bpt": "[OI
 OH_LABEL = r"$12+\log(\mathrm{O/H})$"
 
 
-def ism_annotation_lines(ism, per_line=2):
-    """Text lines for the ism.json summary: the metallicity, then the available classes
-    (``per_line`` per line), e.g.
+def reddening_line(red):
+    """The gas reddening of sfr.json's ``reddening`` block (Halpha/Hbeta), or None:
+
+        E(B-V)_gas = 0.12 +0.05/-0.04 (Halpha/Hbeta)
+
+    marked "(low S/N)" or "(< Case B)" by its flag.
+    """
+    p = (red or {}).get("ebv")
+    if not p:
+        return None
+    text = r"$E(B-V)_{{\rm gas}} = {:.2f}^{{+{:.2f}}}_{{-{:.2f}}}$ (H$\alpha$/H$\beta$)".format(
+        p["p50"], p["p84"] - p["p50"], p["p50"] - p["p16"])
+    flag = red.get("flag")
+    if flag == "low_snr":
+        text += " (low S/N)"
+    elif flag == "unphysical":
+        text += r" ($<$ Case B)"
+    return text
+
+
+def ism_annotation_lines(ism, per_line=2, reddening=None):
+    """Text lines for the ism.json summary: the metallicity, the gas reddening of sfr.json
+    (``reddening``, when given), then the available classes (``per_line`` per line), e.g.
 
         12+log(O/H) = 8.12 +0.10/-0.12 (R3, N2, S2)
+        E(B-V)_gas = 0.12 +0.05/-0.04 (Halpha/Hbeta)
         [NII]-BPT: SF 0.98 . MEx: SF 0.91
 
     A bimodal metallicity lists its two heaviest branches with their weights. Indices that
@@ -194,6 +215,9 @@ def ism_annotation_lines(ism, per_line=2):
         else:
             out.append(r"$12+\log(\mathrm{{O/H}}) = {:.2f}^{{+{:.2f}}}_{{-{:.2f}}}$ ({})".format(
                 p["p50"], p["p84"] - p["p50"], p["p50"] - p["p16"], used))
+    red = reddening_line(reddening)
+    if red:
+        out.append(red)
     classes = []
     for name, rec in (ism.get("classification") or {}).items():
         if not rec.get("available") or rec.get("class") is None:
@@ -208,8 +232,8 @@ def ism_annotation_lines(ism, per_line=2):
     return out
 
 
-def draw_ism_annotation(ax, ism, *, fontsize=None, make_room=True, pad_frac=0.02):
-    """Write ism_annotation_lines(ism) in the upper-left corner of ``ax``.
+def draw_ism_annotation(ax, ism, *, fontsize=None, make_room=True, pad_frac=0.02, reddening=None):
+    """Write ism_annotation_lines(ism, reddening=reddening) in the upper-left corner of ``ax``.
 
     With ``make_room`` the top of the y axis is raised so that the data (as autoscaled so
     far) end below the box. Call it after everything else is drawn. Returns the Text, or
@@ -217,7 +241,7 @@ def draw_ism_annotation(ax, ism, *, fontsize=None, make_room=True, pad_frac=0.02
     """
     import matplotlib as mpl
 
-    lines = ism_annotation_lines(ism)
+    lines = ism_annotation_lines(ism, reddening=reddening)
     if not lines:
         return None
     fs = float(fontsize if fontsize is not None else mpl.rcParams["font.size"])

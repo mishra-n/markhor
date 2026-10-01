@@ -33,8 +33,11 @@ vacuum Angstrom. Same keys as the pre-markhor derived/sed_panel_data.npz:
                              16th/84th percentiles of the posterior spectrum_full
   bw, bf, be                 fitted MUSE spectrum x best-fit calib, inverse-variance binned
                              in bin_width bins at nominal bin centres
-  model_at_bw                model_flux at bw
+  model_at_bw                model_flux binned like the data: the inverse-variance mean over
+                             each bin's fitted pixels (bin_weights; before 2026-10-01 the model
+                             at the bin centre, which drops into absorption lines)
   model_bw_err_lo/_hi        model_at_bw minus p16 / p84 minus model_at_bw of the posterior
+                             spectra, binned the same way
   phot_x, phot_y, phot_err   bagpipes' filter wavelengths and the fitted photometry
   phot_idx                   band index (the colour-cycle index)
   model_at_phot              best-fit model averaged through each filter (photon weighted)
@@ -42,6 +45,9 @@ vacuum Angstrom. Same keys as the pre-markhor derived/sed_panel_data.npz:
   bin_width, redshift, wave_range, run_dir
 Added by markhor: phot_bands, phot_labels, phot_pivot (markhor pivot, A), filter_curves,
 best_index (into sed_posteriors.npz).
+
+stellar_absorption.npz (written by the stage through markhor.sed.absorption): per sample, in
+chain order, the emission-line flux linefit misses under the stellar continuum.
 
 Kept importable under Python 3.7 (the bagpipes environment).
 """
@@ -316,6 +322,42 @@ def bin_spectrum(wave, flux, err, bin_width):
     return np.array(bw), np.array(bf), np.array(be)
 
 
+def bin_weights(wave, flux, err, bin_width):
+    """(n_bin, n_pix) weights of bin_spectrum's inverse-variance means: row b holds
+    1/err^2 / sum(1/err^2) over bin b's valid pixels (finite flux and err, err > 0), so
+    ``B.dot(x)`` is any per-pixel quantity binned like the data. Empty bins are nan rows."""
+    wave = np.asarray(wave, dtype=float)
+    flux = np.asarray(flux, dtype=float)
+    err = np.asarray(err, dtype=float)
+    bins = np.arange(wave.min(), wave.max() + bin_width, bin_width)
+    idx = np.digitize(wave, bins)
+    valid = np.isfinite(flux) & np.isfinite(err) & (err > 0)
+    B = np.full((len(bins) - 1, wave.size), np.nan)
+    for b in range(1, len(bins)):
+        sel = (idx == b) & valid
+        if sel.any():
+            w = np.where(sel, 1.0 / np.where(sel, err, 1.0) ** 2, 0.0)
+            B[b - 1] = w / w.sum()
+    return B
+
+
+def interp_bin_matrix(xp, x, B):
+    """(len(xp), n_bin) K with ``row.dot(K) == B.dot(np.interp(x, xp, row))`` for any row
+    on the grid ``xp`` (ascending, covering ``x``): linear interpolation onto ``x`` and the
+    bin weights ``B`` in one matrix. nan columns for the empty bins."""
+    xp = np.asarray(xp, dtype=float)
+    x = np.asarray(x, dtype=float)
+    j = np.clip(np.searchsorted(xp, x), 1, xp.size - 1)
+    t = np.clip((x - xp[j - 1]) / (xp[j] - xp[j - 1]), 0.0, 1.0)
+    K = np.zeros((xp.size, B.shape[0]))
+    empty = ~np.isfinite(B).all(axis=1)
+    Bz = np.where(np.isfinite(B), B, 0.0)
+    np.add.at(K, j - 1, ((1.0 - t)[:, None] * Bz.T))
+    np.add.at(K, j, (t[:, None] * Bz.T))
+    K[:, empty] = np.nan
+    return K
+
+
 def sed_panel_data(fit, best_params, calib_best, spectrum_full, bin_width, settings):
     """The arrays of the SED panel (see the module docstring).
 
@@ -359,8 +401,12 @@ def sed_panel_data(fit, best_params, calib_best, spectrum_full, bin_width, setti
         flux_corr[bad] = np.nan
         err_corr[bad] = np.nan
         bw, bf, be = bin_spectrum(wave_raw, flux_corr, err_corr, bin_width)
-        model_at_bw = np.interp(bw, model_wave, model_flux)
-        samp = np.array([np.interp(bw, band_wave, row) for row in sf])
+        # The model binned as the data are: the inverse-variance mean over each bin's fitted
+        # pixels. Sampled at the bin centre instead, it drops into whatever absorption line
+        # sits there (a Balmer line at a bin centre read as tens of sigma off the data).
+        B = bin_weights(wave_raw, flux_corr, err_corr, bin_width)
+        model_at_bw = B.dot(np.interp(wave_raw, model_wave, model_flux))
+        samp = sf.dot(interp_bin_matrix(band_wave, wave_raw, B))
         out["bw"], out["bf"], out["be"] = bw, bf, be
         out["model_at_bw"] = model_at_bw
         out["model_bw_err_lo"] = model_at_bw - np.percentile(samp, 16, axis=0)
