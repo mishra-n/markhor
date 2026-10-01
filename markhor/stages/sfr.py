@@ -16,6 +16,10 @@ Dust (cfg.sfr.dust), applied per draw of calib_lines/line_posteriors.npz:
   none    no correction (what the pre-markhor analysis did).
   auto    balmer if the second line has S/N >= cfg.sfr.min_snr_decrement, else sed.
 
+S/N: every S/N decision (the decrement's second line, the upper limit, the reddening flag)
+is made on the measured fluxes (line_posteriors.npz flux_uncorrected), not on the fluxes
+with calib_lines' stellar absorption added, which would make weak lines look detected.
+
 Reddening: sfr.json ``reddening`` reports the gas E(B-V) from Halpha/Hbeta whenever both are
 fitted and untied, whichever dust the SFR used (the ratio, E(B-V) and A_V unfloored, the
 lines' S/N and a flag: ok | low_snr | unphysical; see ``reddening``).
@@ -104,13 +108,19 @@ class SedDraws(object):
         return None
 
 
-def dust_correction(method, recipe_line, lines, flux, sed, cfg_sfr, tied_to, eta, log):
-    """(A_V,gas per draw, dust record for sfr.json)."""
+def dust_correction(method, recipe_line, lines, flux, sed, cfg_sfr, tied_to, eta, log, snr_flux=None):
+    """(A_V,gas per draw, dust record for sfr.json).
+
+    The second line is chosen on the S/N of ``snr_flux`` (the measured fluxes, before the
+    stellar-absorption correction, which adds flux but no information); the decrement
+    itself uses ``flux``.
+    """
     if method not in ("auto", "balmer", "sed", "none"):
         raise ValueError("sfr.dust must be auto, balmer, sed or none (got {!r})".format(method))
     requested = method
     allowed = list(cfg_sfr.decrement_lines or [])
-    snrs = {name: float(S.snr(flux[:, lines.index(name)]))
+    snr_flux = flux if snr_flux is None else snr_flux
+    snrs = {name: float(S.snr(snr_flux[:, lines.index(name)]))
             for name in S.decrement_candidates(recipe_line, lines, tied_to) if name in allowed}
     second = None
     if method in ("auto", "balmer"):
@@ -165,15 +175,16 @@ def dust_correction(method, recipe_line, lines, flux, sed, cfg_sfr, tied_to, eta
     return av, record
 
 
-def reddening(lines, flux, tied_to, min_snr):
+def reddening(lines, flux, tied_to, min_snr, snr_flux=None):
     """The gas reddening from Halpha/Hbeta, whenever both lines are fitted and untied --
     whichever dust correction the SFR used (dust_correction).
 
     The draws' ratio F(Halpha)/F(Hbeta) (calibrated, absorption-corrected as calib_lines
     wrote them) against Case B, E(B-V) on the Calzetti curve (markhor.sfr.ebv_from_decrement),
-    unfloored, and A_V = 4.05 E(B-V). flag: ``low_snr`` when either line is below
-    ``min_snr`` (sfr.min_snr_decrement), else ``unphysical`` when the ratio's p84 is below
-    Case B, else ``ok``. None without both lines.
+    unfloored, and A_V = 4.05 E(B-V). flag: ``low_snr`` when either line's measured S/N
+    (``snr_flux``, before the absorption correction; default ``flux``) is below ``min_snr``
+    (sfr.min_snr_decrement), else ``unphysical`` when the ratio's p84 is below Case B, else
+    ``ok``. None without both lines.
     """
     if any(n not in lines or tied_to.get(n) for n in ("Halpha", "Hbeta")):
         return None
@@ -182,7 +193,9 @@ def reddening(lines, flux, tied_to, min_snr):
     ebv, ratio = S.ebv_from_decrement(fa, fb, "Halpha", "Hbeta")
     case_b = S.case_b_ratio("Halpha", "Hbeta")
     finite = np.isfinite(ratio)
-    snrs = {"Halpha": float(S.snr(fa)), "Hbeta": float(S.snr(fb))}
+    snr_flux = flux if snr_flux is None else snr_flux
+    snrs = {"Halpha": float(S.snr(snr_flux[:, lines.index("Halpha")])),
+            "Hbeta": float(S.snr(snr_flux[:, lines.index("Hbeta")]))}
     rp = S.pct(ratio)
     if not min(snrs.values()) >= min_snr:
         flag = "low_snr"
@@ -218,6 +231,9 @@ def run(ctx):
         post = {k: d[k] for k in d.files}
     lines = [str(x) for x in post["lines"]]
     flux = np.asarray(post["flux"], dtype=float)
+    # S/N decisions (decrement line, upper limit, reddening flag) use the measured fluxes:
+    # the stellar-absorption correction of calib_lines adds flux but no information.
+    flux_meas = np.asarray(post["flux_uncorrected"], dtype=float) if "flux_uncorrected" in post else flux
     loglum = np.asarray(post["loglum"], dtype=float)
     n = flux.shape[0]
     tied = [str(x) for x in post["tied_to"]] if "tied_to" in post else [""] * len(lines)
@@ -236,8 +252,8 @@ def run(ctx):
 
     line = S.choose_recipe(lines, scfg.recipe)
     av, dust = dust_correction(scfg.dust, line, lines, flux, sed, scfg, tied_to,
-                               _bagpipes_eta(cfg, ctx.log), ctx.log)
-    red = reddening(lines, flux, tied_to, float(scfg.min_snr_decrement))
+                               _bagpipes_eta(cfg, ctx.log), ctx.log, snr_flux=flux_meas)
+    red = reddening(lines, flux, tied_to, float(scfg.min_snr_decrement), snr_flux=flux_meas)
     if red is not None:
         ctx.log.info("Halpha/Hbeta %s (Case B %.2f): E(B-V)_gas %s [%s; S/N %.1f, %.1f]",
                      _fmt(red["ratio"]), red["ratio_case_b"], _fmt(red["ebv"]), red["flag"],
@@ -249,7 +265,7 @@ def run(ctx):
     logsfr_meas = S.pct(logsfr)
     extra = float(scfg.extra_scatter_dex or 0.0)
     line_flux = flux[:, lines.index(line)]
-    line_snr = float(S.snr(line_flux))
+    line_snr = float(S.snr(flux_meas[:, lines.index(line)]))
     limit = None
     if not (np.isfinite(line_snr) and line_snr >= float(scfg.min_snr_line)):
         limit = S.sfr_upper_limit(line_flux, logl, line, scfg.log_c_halpha, a_line, float(scfg.limit_nsigma))

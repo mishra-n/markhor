@@ -152,6 +152,17 @@ def run(ctx):
     absorption, abs_rec = balmer_absorption(ctx, lines, post,
                                             float(icfg.balmer_absorption_ew or 0.0), cfg.z)
     abs_rec["calib_lines"] = corrected
+    if corrected != "none" and "flux_uncorrected" in post:
+        # Detections and limits are decided on the measured fluxes; calib_lines' stellar
+        # absorption enters as markhor.ism's `absorption` term (added before the dust
+        # correction), exactly like the fixed-EW correction would.
+        flux = np.asarray(post["flux_uncorrected"], dtype=float)
+        added = np.asarray(post["flux_absorption"], dtype=float)
+        absorption = OrderedDict((name, added[:, j]) for j, name in enumerate(lines)
+                                 if np.any(added[:, j] != 0))
+        abs_rec["lines"] = list(absorption)
+        abs_rec["flux_added"] = OrderedDict((k, pct(v)) for k, v in absorption.items())
+        abs_rec["continuum"] = "calib_lines (sed_products/stellar_absorption.npz, per draw)"
 
     res = I.analyse(
         lines, flux, av=av, logmstar=logm, absorption=absorption,
