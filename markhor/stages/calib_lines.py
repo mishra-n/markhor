@@ -15,10 +15,20 @@ calibration-sample index of every draw is stored, so the sfr stage can take othe
 quantities (A_V, M*) from the same posterior sample. Unlike the legacy script, calib is
 evaluated at the systemic z rather than at z + dz of each chain sample (a < 1e-4 change).
 
+Stellar Balmer absorption (cfg.calib_lines.balmer_absorption): ``sed`` adds to every Balmer
+line, per draw, the flux linefit misses under the stellar continuum of the bagpipes posterior
+sample the draw's calibration came from (sed_products/stellar_absorption.npz, row
+calib_index; markhor.sed.absorption). Both are on the calibrated flux scale. ``none`` leaves
+the lines as fitted. Without a fitted spectrum there is no such product and nothing is added.
+
 line_posteriors.npz holds the products.md keys ``lines``, ``flux`` (n, n_line) calibrated
-erg/s/cm2 and ``loglum`` (n, n_line) log10 erg/s (nan where the flux is not positive), plus:
+erg/s/cm2 (absorption-corrected) and ``loglum`` (n, n_line) log10 erg/s (nan where the flux
+is not positive), plus:
     flux_raw      (n, n_line) the paired chain samples before calibration
     calib         (n, n_line) the calibration factors applied
+    flux_uncorrected (n, n_line) flux_raw x calib, before the absorption correction
+    flux_absorption  (n, n_line) the stellar absorption added (0 for non-Balmer lines)
+    balmer_absorption  str, the method used (sed | none)
     chain_index   (n,) row of linefit/chain.npz samples used by each draw
     calib_index   (n,) row of sed_products/calib_samples.npz coefs used by each draw
     n_chain, n_calib, seed
@@ -78,15 +88,42 @@ def _log_pct(values):
     return {k: (float(np.log10(v)) if v > 0 else np.nan) for k, v in _pct(values).items()}
 
 
-def summary_table(lines, draws, lum, wave_obs, wave_vac, tied_to, extrapolated=()):
+def stellar_absorption(path, lines, calib_index, n_calib):
+    """(n_draws, n_line) flux to add per draw: the Balmer lines' rows of
+    stellar_absorption.npz at each draw's calibration sample, 0 for the other lines; and
+    the per-line rest-frame EW percentiles {line: (p16, p50, p84)} for the record."""
+    with np.load(str(path), allow_pickle=False) as d:
+        ab = {k: d[k] for k in d.files}
+    missed = np.asarray(ab["flux_missed"], dtype=float)
+    if missed.shape[0] != n_calib:
+        raise ValueError("stellar_absorption.npz has {} samples, calib_samples.npz {}: rerun "
+                         "sed_products".format(missed.shape[0], n_calib))
+    names = [str(x) for x in ab["lines"]]
+    balmer = dict(zip(names, np.asarray(ab["balmer"], dtype=bool)))
+    z = float(ab["z"])
+    add = np.zeros((len(calib_index), len(lines)))
+    ew = {}
+    for j, name in enumerate(lines):
+        if name in names and balmer[name]:
+            k = names.index(name)
+            add[:, j] = missed[np.asarray(calib_index), k]
+            ew[name] = tuple(float(v) for v in np.nanpercentile(np.asarray(ab["ew_obs"])[:, k] / (1.0 + z),
+                                                                 [16, 50, 84]))
+    return add, ew
+
+
+def summary_table(lines, draws, lum, wave_obs, wave_vac, tied_to, extrapolated=(), ew_abs=None):
     """Rows of line_fluxes.csv; ``lum`` is the (n, n_line) luminosity of ``draws["flux"]``."""
     import pandas as pd
 
+    ew_abs = ew_abs or {}
+    absorption = draws.get("flux_absorption")
     rows = []
     for j, name in enumerate(lines):
         f = draws["flux"][:, j]
         fp, rp, cp = _pct(f), _pct(draws["flux_raw"][:, j]), _pct(draws["calib"][:, j])
         lp = _log_pct(lum[:, j])
+        ap = _pct(absorption[:, j]) if absorption is not None else {"p50": 0.0}
         rows.append({
             "line": name,
             "wave_obs": float(wave_obs[j]),
@@ -99,6 +136,8 @@ def summary_table(lines, draws, lum, wave_obs, wave_vac, tied_to, extrapolated=(
             "flux_raw_p16": rp["p16"], "flux_raw_p50": rp["p50"], "flux_raw_p84": rp["p84"],
             "tied_to": tied_to[j],
             "calib_extrapolated": name in extrapolated,
+            "absorption_p50": ap["p50"],
+            "ew_abs_rest_p50": ew_abs[name][1] if name in ew_abs else 0.0,
         })
     return pd.DataFrame(rows)
 
@@ -137,15 +176,37 @@ def run(ctx):
                         domain[0], domain[1], ", ".join(outside))
 
     draws = calibrate(line_flux, coefs, domain, wave_vac, n_draws=n_draws, seed=seed)
+    draws["flux_uncorrected"] = draws["flux"]
+    method = str(cfg.calib_lines.get("balmer_absorption") or "none")
+    if method not in ("sed", "none"):
+        raise ValueError("calib_lines.balmer_absorption must be sed or none (got {!r})".format(method))
+    ew_abs = {}
+    if method == "sed":
+        path = ctx.optional("sed_products", "absorption")
+        if path is None and coefs.shape[1] == 1:
+            ctx.log.warning("no fitted spectrum (identity calibration), so no stellar absorption to add")
+            method = "none"
+        elif path is None:
+            ctx.require("sed_products", "absorption")          # raises: rerun sed_products
+        else:
+            add, ew_abs = stellar_absorption(path, lines, draws["calib_index"], coefs.shape[0])
+            draws["flux_absorption"] = add
+            draws["flux"] = draws["flux_uncorrected"] + add
+            for name, (p16, p50, p84) in ew_abs.items():
+                ctx.log.info("%-7s + stellar absorption: EW_rest %.2f (%.2f-%.2f) A", name, p50, p16, p84)
+    if "flux_absorption" not in draws:
+        draws["flux_absorption"] = np.zeros_like(draws["flux"])
     lum = flux_to_luminosity(ctx.cosmo, z, draws["flux"])
     loglum = log_luminosity(lum)
     tied_to = _tied_to(chain, lines)
-    table = summary_table(lines, draws, lum, wave_obs, wave_vac, tied_to, outside)
+    table = summary_table(lines, draws, lum, wave_obs, wave_vac, tied_to, outside, ew_abs)
     table.to_csv(str(ctx.product("table")), index=False)
 
     np.savez(str(ctx.product("posteriors")),
              lines=np.array(lines), flux=draws["flux"], loglum=loglum,
              flux_raw=draws["flux_raw"], calib=draws["calib"],
+             flux_uncorrected=draws["flux_uncorrected"], flux_absorption=draws["flux_absorption"],
+             balmer_absorption=np.array(method),
              chain_index=draws["chain_index"], calib_index=draws["calib_index"],
              n_chain=line_flux.shape[0], n_calib=coefs.shape[0], seed=seed,
              tied_to=np.array(tied_to), wave_obs_vac=wave_vac, domain=np.asarray(domain),
@@ -156,6 +217,8 @@ def run(ctx):
                      row.line, row.calib_p50, row.flux_p50, row.flux_p16, row.flux_p84,
                      row.loglum_p50, row.loglum_p16, row.loglum_p84, row.snr)
     return {
+        "balmer_absorption": method,
+        "ew_abs_rest": {k: list(v) for k, v in ew_abs.items()},
         "n_draws": n_draws, "seed": seed,
         "n_chain": int(line_flux.shape[0]), "n_calib": int(coefs.shape[0]),
         "calib_order": int(coefs.shape[1] - 1),

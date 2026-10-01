@@ -68,6 +68,7 @@ def run(ctx):
                     "bagpipes' FlatLambdaCDM(H0=70, Om0=0.3)", cfg.cosmology, 100 * (cosmo_ratio - 1))
 
     spectrum_full = np.asarray(fit.posterior.samples["spectrum_full"], dtype=float)[order]
+    absorption = stellar_absorption(ctx, fit, spectrum_full, settings, arrays["chain_index"], meta["z"])
     panel = prod.sed_panel_data(fit, arrays["params"][best], calib_best, spectrum_full,
                                 float(bp.bin_width), settings)
     panel["wave_range"] = np.asarray(settings.get("wave_range") or settings.get("spec_domain")
@@ -91,4 +92,41 @@ def run(ctx):
         "l_bol_p50": summary["l_bol"]["p50"],
         "calib_max_abs_diff": calib_err,
         "cosmology_dl2_ratio": float(cosmo_ratio),
+        "stellar_absorption": absorption,
     }
+
+
+def stellar_absorption(ctx, fit, spectrum_full, settings, chain_index, z):
+    """stellar_absorption.npz: per posterior sample (chain order, as calib_samples.npz), the
+    emission-line flux linefit misses under the stellar continuum (markhor.sed.absorption).
+
+    Not written without a fitted spectrum: the model is then not on the line fluxes' scale.
+    Returns the median rest-frame EW per Balmer line for the stage summary.
+    """
+    from markhor.sed import absorption as ab
+    log = ctx.log
+    if not settings.get("spectrum_fits"):
+        log.info("no spectrum was fitted: no stellar absorption under the lines")
+        return None
+    if "nebular" in fit.fit_instructions:
+        raise RuntimeError("the bagpipes model has a nebular component, so spectrum_full is not a "
+                           "stellar spectrum; markhor.sed.absorption needs it without one")
+    with np.load(str(ctx.require("linefit", "chain")), allow_pickle=False) as d:
+        chain = {k: d[k] for k in d.files}
+    wave, flux, err = sedfit.read_spectrum(settings["spectrum_fits"])
+    model_wave = np.asarray(fit.posterior.model_galaxy.wavelengths, dtype=float) * (1.0 + z)
+    out = ab.from_chain(chain, (wave, flux, err), model_wave, spectrum_full, notch=ctx.cfg.muse.notch)
+    np.savez(str(ctx.product("absorption")), lines=np.array(out["lines"]), balmer=out["balmer"],
+             flux_missed=out["flux_missed"], ew_obs=out["ew_obs"], continuum=out["continuum"],
+             chain_index=np.asarray(chain_index), n_pix=np.int64(out["n_pix"]), z=np.float64(z),
+             method=np.array("linefit's window model fitted to each posterior sample's stellar "
+                             "spectrum_full (markhor.sed.absorption)"))
+    ew_rest = {}
+    for j, name in enumerate(out["lines"]):
+        if not out["balmer"][j]:
+            continue
+        p16, p50, p84 = np.nanpercentile(out["ew_obs"][:, j] / (1.0 + z), [16, 50, 84])
+        ew_rest[name] = [float(p16), float(p50), float(p84)]
+        log.info("stellar absorption under %-7s EW_rest %.2f (%.2f-%.2f) A, flux %.3e", name, p50, p16, p84,
+                 float(np.median(out["flux_missed"][:, j])))
+    return {"n_pix": out["n_pix"], "ew_rest_balmer": ew_rest}

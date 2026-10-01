@@ -48,6 +48,7 @@ PRODUCTS = {
         "panel": "sed_panel.npz",
         "calib": "calib_samples.npz",
         "posteriors": "sed_posteriors.npz",
+        "absorption": "stellar_absorption.npz",
     },
     "calib_lines": {
         "table": "line_fluxes.csv",

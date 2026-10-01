@@ -198,6 +198,10 @@ bagpipes:
 calib_lines:
   n_draws: 10000          # line-chain x calibration-posterior draws (calibrate_emission_lines.py default)
   seed: 42
+  # sed: add to every Balmer line the flux linefit misses under the stellar continuum, per draw
+  # from the bagpipes posterior sample of its calibration (sed_products/stellar_absorption.npz,
+  # markhor.sed.absorption) | none
+  balmer_absorption: sed
 
 sfr:
   recipe: auto            # auto (the first fitted of Halpha, Hbeta, Hgamma, Hdelta) | halpha | hbeta | hgamma | hdelta

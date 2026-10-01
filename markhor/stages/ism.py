@@ -15,7 +15,10 @@ Dust (ism.dust): ``sfr`` corrects every draw with the sfr stage's A_V,gas of the
 (Balmer decrement or SED A_V, whichever sfr used) on the Calzetti curve
 (markhor.sfr.line_attenuation); ``none`` leaves the lines uncorrected.
 
-Stellar Balmer absorption (ism.balmer_absorption_ew, rest-frame A, default 0): linefit does
+Stellar Balmer absorption: calib_lines adds it per galaxy from the bagpipes stellar model
+(calib_lines.balmer_absorption: sed, the default), and the line fluxes read here carry it. The
+fixed-EW correction below is the alternative for calib_lines.balmer_absorption: none (the two
+are refused together). ism.balmer_absorption_ew (rest-frame A, default 0): linefit does
 not model it, so a non-zero value adds EW_abs (1 + z) x the line-fit continuum back to every
 Balmer line. The continuum is evaluated per draw from linefit/chain.npz: at the line centre
 of the chain sample the draw used (line_posteriors.npz chain_index), through the linear
@@ -138,11 +141,17 @@ def run(ctx):
     flux = np.asarray(post["flux"], dtype=float)
     n = flux.shape[0]
 
+    corrected = str(post["balmer_absorption"]) if "balmer_absorption" in post else "none"
+    if corrected != "none" and float(icfg.balmer_absorption_ew or 0.0) != 0.0:
+        raise ValueError("calib_lines already added the stellar Balmer absorption (calib_lines."
+                         "balmer_absorption: {}); set ism.balmer_absorption_ew to 0 or calib_lines."
+                         "balmer_absorption to none".format(corrected))
     draws = sfr_draws(ctx, post)
     av, dust_rec = dust(ctx, post, draws, icfg.dust)
     logm, logm_source = stellar_mass(ctx, post, draws, seed)
     absorption, abs_rec = balmer_absorption(ctx, lines, post,
                                             float(icfg.balmer_absorption_ew or 0.0), cfg.z)
+    abs_rec["calib_lines"] = corrected
 
     res = I.analyse(
         lines, flux, av=av, logmstar=logm, absorption=absorption,
