@@ -44,7 +44,7 @@ import numpy as np
 
 from markhor.cosmo import flux_to_luminosity
 from markhor.lines import observed_wavelength
-from markhor.sed.calib import calib_factor, load_calib
+from markhor.sed.calib import calib_factor, domain_vac, load_calib
 from markhor.sfr import pct, snr
 
 N_DRAWS = 10000   # calibrate_emission_lines.py:371, the --n-draws default (cfg.calib_lines.n_draws)
@@ -58,8 +58,8 @@ def draw_pairs(n_chain, n_calib, n_draws, seed):
     return idx_chain, idx_calib
 
 
-def calibrate(line_flux, coefs, domain, wave_vac, n_draws=N_DRAWS, seed=42):
-    """Calibrated line-flux draws.
+def calibrate(line_flux, coefs, domain, wave_vac, n_draws=N_DRAWS, seed=42, frame=None):
+    """Calibrated line-flux draws (``frame``: load_calib's, for the domain's frame).
 
     Returns a dict with ``flux`` (n_draws, n_line) = raw x calib, ``flux_raw``, ``calib``,
     ``chain_index`` and ``calib_index``.
@@ -67,7 +67,7 @@ def calibrate(line_flux, coefs, domain, wave_vac, n_draws=N_DRAWS, seed=42):
     line_flux = np.atleast_2d(np.asarray(line_flux, dtype=float))
     coefs = np.atleast_2d(np.asarray(coefs, dtype=float))
     idx_chain, idx_calib = draw_pairs(line_flux.shape[0], coefs.shape[0], n_draws, seed)
-    calib = calib_factor(coefs[idx_calib], domain, wave_vac)
+    calib = calib_factor(coefs[idx_calib], domain, wave_vac, **(frame or {}))
     flux_raw = line_flux[idx_chain]
     return {"flux": flux_raw * calib, "flux_raw": flux_raw, "calib": calib,
             "chain_index": idx_chain, "calib_index": idx_calib}
@@ -162,7 +162,8 @@ def run(ctx):
     if "z" in chain and abs(float(chain["z"]) - z) > 1e-6:
         ctx.log.warning("chain.npz was fitted at z = %.6f; calibrating at target.z = %.6f",
                         float(chain["z"]), z)
-    coefs, domain = load_calib(ctx.require("sed_products", "calib"))
+    coefs, domain_fit, frame = load_calib(ctx.require("sed_products", "calib"))
+    domain = domain_vac(domain_fit, frame)          # vacuum, for the coverage checks
     seed = int(cfg.calib_lines.seed)
     n_draws = int(cfg.calib_lines.n_draws)
 
@@ -175,7 +176,7 @@ def run(ctx):
         ctx.log.warning("calib is extrapolated outside its domain %.1f-%.1f A for %s",
                         domain[0], domain[1], ", ".join(outside))
 
-    draws = calibrate(line_flux, coefs, domain, wave_vac, n_draws=n_draws, seed=seed)
+    draws = calibrate(line_flux, coefs, domain_fit, wave_vac, n_draws=n_draws, seed=seed, frame=frame)
     draws["flux_uncorrected"] = draws["flux"]
     method = str(cfg.calib_lines.get("balmer_absorption") or "none")
     if method not in ("sed", "none"):

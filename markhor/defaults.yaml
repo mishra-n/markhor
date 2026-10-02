@@ -141,7 +141,7 @@ lines:
                OI_6302, NII_6549, Halpha, NII_6585, SII_6718, SII_6732]
   edge_margin: 20.0       # Angstrom a line centre must sit inside the valid spectrum
   notch_margin: 10.0      # Angstrom around the AO notch
-  sky_lines: [5577.34, 6300.30, 6367.67, 6484.0, 6830.0, 7914.0]   # observed, cube medium
+  sky_lines: [5577.34, 6300.30, 6367.67, 6484.0, 6830.0, 7914.0]   # air; moved to the cube medium where used
   sky_half_width: 10.0
   continuum_half_width: 50.0
   tie_widths: true        # one sigma_v shared by every line

@@ -114,7 +114,9 @@ class CubeInfo(object):
         self.wcs = WCS(h).celestial
         self.wave = wave_axis(h)
         ctype = str(h.get("CTYPE3", "")).upper()
-        self.medium = {"AWAV": "air", "WAVE": "vacuum"}.get(ctype[:4])
+        # what CTYPE3 claims; not trusted (the CUBS cubes say AWAV but are vacuum). The
+        # medium used is muse.wave_medium, measured from the sky lines (markhor.skymedium).
+        self.header_medium = {"AWAV": "air", "WAVE": "vacuum"}.get(ctype[:4])
 
     @property
     def spatial_shape(self):

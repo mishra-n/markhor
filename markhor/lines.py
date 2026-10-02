@@ -3,7 +3,10 @@
 Rest wavelengths are in VACUUM (the values the pre-markhor fitter used, spectrometry/
 config.py LINE_DEFS). A line is placed on an observed spectrum with
 ``observed_wavelength``, which redshifts in vacuum and then converts to air when the
-spectrum is in air -- so no vacuum/air offset is left for the fitted dz to absorb.
+spectrum is in air -- so no vacuum/air offset is left for the fitted dz to absorb, as long
+as the spectrum's medium is right (the CUBS cubes are vacuum despite CTYPE3 = AWAV; see
+markhor.skymedium). Sky lines are air (``sky_in_medium``). ``vac_to_model`` /
+``model_to_vac`` move between vacuum and bagpipes' (air) model frame.
 
 Kept importable under Python 3.7.
 """
@@ -98,6 +101,25 @@ def air_to_vac(wave_air):
     return out if out.ndim else float(out)
 
 
+# bagpipes' model frame. Its grids (BC03-MILES stellar, Cloudy nebular lines) are air
+# wavelengths above 2000 A rest and vacuum below; bagpipes multiplies them by (1 + z) and
+# resamples onto the wavelengths it is given. A spectrum is handed to bagpipes as
+# (1 + z) x [its rest wavelength in the grid's medium], exact at the fitted (fixed) z.
+
+def vac_to_model(wave_vac, z):
+    """Observed vacuum wavelengths -> bagpipes' frame at redshift ``z``."""
+    zp1 = 1.0 + float(z)
+    out = np.asarray(vac_to_air(np.asarray(wave_vac, dtype=float) / zp1), dtype=float) * zp1
+    return out if out.ndim else float(out)
+
+
+def model_to_vac(wave_model, z):
+    """bagpipes' frame at redshift ``z`` -> observed vacuum wavelengths."""
+    zp1 = 1.0 + float(z)
+    out = np.asarray(air_to_vac(np.asarray(wave_model, dtype=float) / zp1), dtype=float) * zp1
+    return out if out.ndim else float(out)
+
+
 def observed_wavelength(name_or_wave, z, medium="air"):
     """Observed wavelength of a line (name or vacuum rest wavelength) at redshift z."""
     lam = rest_wavelength(name_or_wave) if isinstance(name_or_wave, str) else name_or_wave
@@ -142,6 +164,16 @@ def notch_mask(wave, notch, margin=0.0):
     if not notch:
         return np.zeros(wave.shape, dtype=bool)
     return (wave >= notch[0] - margin) & (wave <= notch[1] + margin)
+
+
+def sky_in_medium(sky_lines, medium):
+    """Sky lines given in air (``lines.sky_lines``) as wavelengths of a ``medium`` spectrum."""
+    w = [float(s) for s in (sky_lines or [])]
+    if medium == "air":
+        return w
+    if medium == "vacuum":
+        return [float(x) for x in np.atleast_1d(air_to_vac(w))] if w else []
+    raise ValueError("medium must be 'air' or 'vacuum'")
 
 
 def sky_mask(wave, sky_lines, half_width):
@@ -215,7 +247,8 @@ def selection_from_config(cfg, wave, flux, err):
         z=cfg.z, medium=cfg.muse.wave_medium,
         exclude=list(lines_cfg.exclude or []),
         notch=cfg.muse.notch, notch_margin=lines_cfg.notch_margin,
-        sky_lines=list(lines_cfg.sky_lines or []), sky_half_width=lines_cfg.sky_half_width,
+        sky_lines=sky_in_medium(lines_cfg.sky_lines, cfg.muse.wave_medium),
+        sky_half_width=lines_cfg.sky_half_width,
         edge_margin=lines_cfg.edge_margin,
     )
     if lines_cfg.fit == "auto":

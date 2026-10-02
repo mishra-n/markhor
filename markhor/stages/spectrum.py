@@ -43,9 +43,9 @@ def run(ctx):
 
     info = extract.CubeInfo(cfg.muse.cube)
     medium = cfg.muse.wave_medium
-    if info.medium and info.medium != medium:
-        ctx.log.warning("cube CTYPE3 says %s wavelengths but muse.wave_medium is %s; "
-                        "using the config", info.medium, medium)
+    if info.header_medium and info.header_medium != medium:
+        ctx.log.info("cube CTYPE3 says %s wavelengths; using muse.wave_medium = %s (the field's "
+                     "sky-line measurement)", info.header_medium, medium)
     ny, nx = info.spatial_shape
     ctx.log.info("cube %s: %d x %d spaxels x %d wavelengths, unit %s",
                  info.path, nx, ny, info.shape[0], info.bunit)

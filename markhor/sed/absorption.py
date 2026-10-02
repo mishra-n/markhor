@@ -128,8 +128,8 @@ def missed_flux(lm, theta, wave, flux, err, model_wave_vac, model_flux, medium,
 def from_chain(chain, spectrum, model_wave_vac, model_flux, notch=None):
     """missed_flux for a loaded linefit chain.npz and spectrum (wave, flux, err).
 
-    Sky lines and their half width come from the chain's own line-fit configuration
-    (config_json); the notch is the cube's (muse.notch, the spectrum's medium), as linefit
+    Sky lines (air) and their half width come from the chain's own line-fit configuration
+    (config_json) and are moved to the chain's medium; the notch is the cube's (muse.notch, the spectrum's medium), as linefit
     used it. Returns missed_flux's dict plus ``lines`` and ``balmer`` (bool per line).
     """
     from markhor.linefit.model import model_from_chain
@@ -139,7 +139,7 @@ def from_chain(chain, spectrum, model_wave_vac, model_flux, notch=None):
     medium = str(chain["medium"]) if "medium" in chain else lm.medium
     wave, flux, err = spectrum
     out = missed_flux(lm, chain_median_theta(chain), wave, flux, err, model_wave_vac, model_flux,
-                      medium, notch=notch, sky_lines=lcfg.get("sky_lines") or [],
+                      medium, notch=notch, sky_lines=L.sky_in_medium(lcfg.get("sky_lines"), medium),
                       sky_half_width=float(lcfg.get("sky_half_width") or 0.0))
     out["lines"] = list(lm.lines)
     out["balmer"] = np.array([n in BALMER for n in lm.lines])

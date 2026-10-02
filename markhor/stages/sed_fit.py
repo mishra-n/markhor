@@ -45,8 +45,9 @@ def run(ctx):
     settings = sedfit.describe_data(settings, spectrum, photometry)
     log.info("bands %s", ", ".join(settings["bands"]))
     if spectrum is not None:
-        log.info("spectrum: %d pixels fitted, %.2f-%.2f A vacuum; dropped %s", counts["kept"],
-                 settings["spec_domain"][0], settings["spec_domain"][1],
+        lo, hi = sedfit.from_model(settings["spec_domain"], settings)
+        log.info("spectrum: %d pixels fitted, %.2f-%.2f A vacuum (handed to bagpipes in its %s frame); "
+                 "dropped %s", counts["kept"], lo, hi, settings.get("model_frame") or "vacuum",
                  ", ".join("{} {}".format(k, v) for k, v in counts.items() if k != "kept"))
 
     pipes = ctx.product("pipes")
@@ -102,7 +103,7 @@ def plot_fit(fit, settings, path):
         fig, axes = plt.subplots(n_rows, 1, figsize=(8.5, 3.2 * n_rows), squeeze=False)
         axes = axes[:, 0]
         ax = axes[0]
-        obs = mg.wavelengths * (1.0 + z)
+        obs = sedfit.from_model(mg.wavelengths * (1.0 + z), settings)
         phot = galaxy.photometry
         sel = (obs > 0.8 * phot[:, 0].min()) & (obs < 1.2 * phot[:, 0].max())
         ax.plot(obs[sel], mg.spectrum_full[sel], color="0.6", lw=0.8, label="max-likelihood model")
@@ -120,7 +121,9 @@ def plot_fit(fit, settings, path):
         ax.legend(fontsize=7, frameon=False)
 
         if has_spec:
-            wave, flux, err = galaxy.spectrum[:, 0], galaxy.spectrum[:, 1], galaxy.spectrum[:, 2]
+            wave_fit = galaxy.spectrum[:, 0]                      # bagpipes' frame
+            wave = sedfit.from_model(wave_fit, settings)           # vacuum, for the axes
+            flux, err = galaxy.spectrum[:, 1], galaxy.spectrum[:, 2]
             model = mg.spectrum[:, 1] / fm.calib.model
             ax = axes[1]
             # break the lines across masked stretches
@@ -139,7 +142,7 @@ def plot_fit(fit, settings, path):
             ax.legend(fontsize=7, frameon=False)
             ax = axes[2]
             cols = [params.index("calib:{}".format(k)) for k in range(settings["calib_order"] + 1)]
-            cal = calib_factor(samples[:, cols], settings["spec_domain"], wave)
+            cal = calib_factor(samples[:, cols], settings["spec_domain"], wave_fit)
             p16, p50, p84 = np.percentile(cal, [16, 50, 84], axis=0)
             ax.fill_between(wave, p16, p84, color="C1", alpha=0.3, lw=0)
             ax.plot(wave, p50, color="C1", label="calib (posterior median, 16-84%)")

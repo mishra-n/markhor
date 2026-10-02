@@ -201,7 +201,7 @@ def fit_mask(cfg, wave, flux, err, model):
     lc = cfg.lines
     valid = L.valid_pixels(flux, err)
     notch = L.notch_mask(wave, cfg.muse.notch)
-    sky = L.sky_mask(wave, list(lc.sky_lines or []), lc.sky_half_width)
+    sky = L.sky_mask(wave, L.sky_in_medium(lc.sky_lines, cfg.muse.wave_medium), lc.sky_half_width)
     inwin = model.in_windows(wave)
     return valid & ~notch & ~sky & inwin, {"valid": valid, "notch": notch, "sky": sky,
                                            "window": inwin}

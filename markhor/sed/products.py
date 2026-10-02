@@ -22,11 +22,13 @@ sed_posteriors.npz, one row per sample (``posterior_arrays``):
 The best-fit sample is min chisq_phot: this bagpipes records no ln_posterior.
 
 calib_samples.npz: coefs (n, order + 1) from calib:0, calib:1, ...; domain = fit_settings
-spec_domain; medium "vacuum"; chain_index (see markhor.sed.calib).
+spec_domain (bagpipes' frame); medium "vacuum"; frame and z (fits with model_frame);
+chain_index (see markhor.sed.calib).
 
 sed_panel.npz: the port of bagpipes_plot_helpers.compute_sed_panel_data. Every array is
 in calibrated space (photometry as the anchor), f_lambda in erg/s/cm2/A, observed frame,
-vacuum Angstrom. Same keys as the pre-markhor derived/sed_panel_data.npz:
+vacuum Angstrom: wavelengths bagpipes returns (its spectrum, its redshifted model grid) are
+moved back from its air frame with markhor.sed.fit.from_model. Same keys as the pre-markhor derived/sed_panel_data.npz:
   model_wave, model_flux     best-fit model on a fixed grid (3800-25000 A, 30000 points,
                              widened to cover every filter)
   band_wave, band_p16, band_p84
@@ -376,7 +378,7 @@ def sed_panel_data(fit, best_params, calib_best, spectrum_full, bin_width, setti
     fm._update_model_components(np.asarray(best_params, dtype=float))
     model = bagpipes.model_galaxy(copy.deepcopy(fm.model_components),
                                   spec_wavs=model_grid(settings["filter_curves"]))
-    model_wave = np.array(model.spectrum[:, 0], dtype=float)
+    model_wave = sedfit.from_model(model.spectrum[:, 0], settings)
     model_flux = np.array(model.spectrum[:, 1], dtype=float)
     out["model_wave"] = model_wave
     out["model_flux"] = model_flux
@@ -384,7 +386,7 @@ def sed_panel_data(fit, best_params, calib_best, spectrum_full, bin_width, setti
 
     # 68% band of the posterior spectra; model_galaxy.wavelengths is rest frame.
     sf = np.asarray(spectrum_full, dtype=float)
-    band_wave = np.asarray(post.model_galaxy.wavelengths, dtype=float) * (1.0 + z)
+    band_wave = sedfit.from_model(np.asarray(post.model_galaxy.wavelengths, dtype=float) * (1.0 + z), settings)
     out["band_wave"] = band_wave
     out["band_p16"] = np.percentile(sf, 16, axis=0)
     out["band_p84"] = np.percentile(sf, 84, axis=0)
@@ -392,7 +394,7 @@ def sed_panel_data(fit, best_params, calib_best, spectrum_full, bin_width, setti
     # MUSE spectrum in calibrated space (raw x calib), binned, with the model at the bins.
     galaxy = fit.galaxy
     if galaxy.spectrum_exists:
-        wave_raw = np.array(galaxy.spectrum[:, 0], dtype=float)
+        wave_raw = sedfit.from_model(galaxy.spectrum[:, 0], settings)
         flux_raw = np.array(galaxy.spectrum[:, 1], dtype=float)
         err_raw = np.array(galaxy.spectrum[:, 2], dtype=float)
         flux_corr = flux_raw * calib_best

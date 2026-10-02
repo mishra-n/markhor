@@ -58,8 +58,12 @@ def run(ctx):
             raise RuntimeError("markhor.sed.calib does not reproduce bagpipes' calibration "
                                "(max |diff| {:.3g})".format(calib_err))
         calib_best = np.asarray(fit.posterior.samples["calib"], dtype=float)[order][best]
+    frame = {}
+    if settings.get("model_frame") and coefs.shape[1] > 1:
+        # the domain is in bagpipes' frame; calib_factor moves vacuum wavelengths there
+        frame = {"frame": np.asarray(settings["model_frame"]), "z": np.float64(settings["z"])}
     np.savez(str(ctx.product("calib")), coefs=coefs, domain=np.asarray(domain, dtype=float),
-             medium=np.asarray("vacuum"), chain_index=arrays["chain_index"])
+             medium=np.asarray("vacuum"), chain_index=arrays["chain_index"], **frame)
 
     d_l2 = 4.0 * np.pi * luminosity_distance_cm(ctx.cosmo, meta["z"]) ** 2
     cosmo_ratio = d_l2 / meta["lum_flux"]
@@ -71,8 +75,12 @@ def run(ctx):
     absorption = stellar_absorption(ctx, fit, spectrum_full, settings, arrays["chain_index"], meta["z"])
     panel = prod.sed_panel_data(fit, arrays["params"][best], calib_best, spectrum_full,
                                 float(bp.bin_width), settings)
-    panel["wave_range"] = np.asarray(settings.get("wave_range") or settings.get("spec_domain")
-                                     or [np.nan, np.nan], dtype=float)
+    if settings.get("wave_range"):
+        panel["wave_range"] = np.asarray(settings["wave_range"], dtype=float)
+    elif settings.get("spec_domain"):
+        panel["wave_range"] = sedfit.from_model(settings["spec_domain"], settings)
+    else:
+        panel["wave_range"] = np.asarray([np.nan, np.nan])
     panel["run_dir"] = np.asarray(str(posterior))
     panel["best_index"] = np.asarray(best)
     np.savez(str(ctx.product("panel")), **panel)
@@ -114,7 +122,8 @@ def stellar_absorption(ctx, fit, spectrum_full, settings, chain_index, z):
     with np.load(str(ctx.require("linefit", "chain")), allow_pickle=False) as d:
         chain = {k: d[k] for k in d.files}
     wave, flux, err = sedfit.read_spectrum(settings["spectrum_fits"])
-    model_wave = np.asarray(fit.posterior.model_galaxy.wavelengths, dtype=float) * (1.0 + z)
+    model_wave = sedfit.from_model(np.asarray(fit.posterior.model_galaxy.wavelengths, dtype=float)
+                                   * (1.0 + z), settings)           # observed vacuum
     out = ab.from_chain(chain, (wave, flux, err), model_wave, spectrum_full, notch=ctx.cfg.muse.notch)
     np.savez(str(ctx.product("absorption")), lines=np.array(out["lines"]), balmer=out["balmer"],
              flux_missed=out["flux_missed"], ew_obs=out["ew_obs"], continuum=out["continuum"],

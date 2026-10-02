@@ -22,11 +22,20 @@ Spectrum: spectrum/spectrum_1d.fits, processed in the pre-markhor order
 (``*_testBagpipes.py:260-290``) so that ``wave_range`` is in vacuum:
 
     cube medium -> vacuum, ERR x err_scale, wave_range cut, emission-line mask,
-    sky-line mask, AO-notch mask, drop non-finite / zero-flux / non-positive-error pixels
+    sky-line mask, AO-notch mask, drop non-finite / zero-flux / non-positive-error pixels,
+    vacuum -> bagpipes' model frame
 
 Every mask is recorded as data (line list, sky and notch wavelengths in vacuum), so
-fit_settings.json alone defines the fitted pixels. The first and last fitted pixels are
-the domain of bagpipes' calibration polynomial (``spec_domain``, see markhor.sed.calib).
+fit_settings.json alone defines the fitted pixels.
+
+bagpipes' model grids are air wavelengths (BC03-MILES, Cloudy; vacuum below 2000 A rest)
+redshifted by (1 + z), so the wavelengths handed to bagpipes are the vacuum ones moved to
+that frame, ``lines.vac_to_model(wave_vac, z)`` (``model_frame: air_rest`` in
+fit_settings.json). Every wavelength read back from bagpipes is moved back with
+``from_model``. A fit_settings.json without ``model_frame`` predates this: its spectrum
+was handed over in vacuum, and nothing is converted. The first and last fitted pixels, in
+the model frame, are the domain of bagpipes' calibration polynomial (``spec_domain``, see
+markhor.sed.calib).
 
 Kept importable under Python 3.7 (the bagpipes environment); bagpipes itself is imported
 lazily.
@@ -55,6 +64,7 @@ FLUX_PHOT_COLUMNS = ["fnu_final_ujy", "fnu_final_ujy_err"]
 # bagpipes.photometry -> the phot_bagpipes.csv columns it fits
 PHOTOMETRY_COLUMNS = OrderedDict([("mag", PHOT_COLUMNS), ("flux", FLUX_PHOT_COLUMNS)])
 UJY_CGS = 1e-29               # erg/s/cm2/Hz per uJy
+MODEL_FRAME = "air_rest"      # bagpipes' grids: air above 2000 A rest, x (1 + z)
 LOW_SNR_WARN = 2.0            # flux mode: bands below this S/N are reported
 
 
@@ -68,6 +78,27 @@ def _vacuum(wave, medium):
     if medium == "air":
         w = np.atleast_1d(lines.air_to_vac(w))
     return [float(x) for x in w]
+
+
+def to_model(wave_vac, settings):
+    """Observed vacuum wavelengths -> the frame the fit handed to bagpipes."""
+    frame = settings.get("model_frame")
+    if frame is None:
+        return np.asarray(wave_vac, dtype=float)
+    if frame != MODEL_FRAME:
+        raise ValueError("unknown model_frame {!r}".format(frame))
+    return np.asarray(lines.vac_to_model(wave_vac, float(settings["z"])), dtype=float)
+
+
+def from_model(wave_model, settings):
+    """Wavelengths in the frame handed to bagpipes (its spectrum, its redshifted model grid)
+    -> observed vacuum wavelengths."""
+    frame = settings.get("model_frame")
+    if frame is None:
+        return np.asarray(wave_model, dtype=float)
+    if frame != MODEL_FRAME:
+        raise ValueError("unknown model_frame {!r}".format(frame))
+    return np.asarray(lines.model_to_vac(wave_model, float(settings["z"])), dtype=float)
 
 
 def spectrum_medium(path, default):
@@ -122,12 +153,13 @@ def settings_from_config(cfg, photometry_csv, spectrum_fits=None):
     s["mask_half_width"] = float(bp.mask_half_width)
     s["mask_lines"] = list(lines.LINES)
     s["sky_half_width"] = float(bp.sky_half_width)
-    s["sky_lines_vac"] = _vacuum(cfg.lines.sky_lines or [], cube_medium)
+    s["sky_lines_vac"] = _vacuum(cfg.lines.sky_lines or [], "air")     # sky lines are air
     s["notch_vac"] = _vacuum(cfg.muse.notch, cube_medium) if cfg.muse.notch else None
     s["n_live"] = int(bp.n_live)
     s["seed"] = int(bp.seed)
     s["sampler"] = "multinest"
     s["calib_order"] = int(bp.calib.order) if spectrum_fits is not None else None
+    s["model_frame"] = MODEL_FRAME
     return s
 
 
@@ -347,7 +379,11 @@ def spectrum_masks(wave_vac, flux, err, settings):
 
 
 def load_spectrum(settings):
-    """(spectrum (n, 3) [vacuum A, f_lambda, error], {mask: n pixels it drops})."""
+    """(spectrum (n, 3) [model-frame A, f_lambda, error], {mask: n pixels it drops}).
+
+    The masks are applied on the vacuum grid; the kept wavelengths are then moved to the
+    frame bagpipes' models are in (``to_model``).
+    """
     wave, flux, err = read_spectrum(settings["spectrum_fits"])
     medium = settings["spectrum_medium"]
     if medium not in ("air", "vacuum"):
@@ -358,7 +394,7 @@ def load_spectrum(settings):
     drop = np.zeros(wave.shape, dtype=bool)
     for m in masks.values():
         drop |= m
-    spec = np.column_stack([wave_vac, flux, err])[~drop]
+    spec = np.column_stack([to_model(wave_vac, settings), flux, err])[~drop]
     if spec.shape[0] < 2:
         raise ValueError("{}: only {} spectrum pixels survive the masks".format(
             settings["spectrum_fits"], spec.shape[0]))
