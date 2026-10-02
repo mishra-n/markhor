@@ -413,8 +413,25 @@ class Config(Section):
         return float(self._data["target"]["z"])
 
 
+def settings_overrides():
+    """(config_overrides of the active settings.yaml or None, its path).
+
+    The active settings file is $MARKHOR_SETTINGS, else markhor's settings.yaml; read at call
+    time so stage subprocesses (which inherit MARKHOR_SETTINGS) see the same overrides.
+    """
+    path = Path(os.environ.get("MARKHOR_SETTINGS", str(MARKHOR_ROOT / "settings.yaml")))
+    if not path.is_file():
+        return None, path
+    return (_load_yaml(path) or {}).get("config_overrides"), path
+
+
 def load_config(path):
-    """Load and validate a target YAML file and the files it includes."""
+    """Load and validate a target YAML file and the files it includes.
+
+    A ``config_overrides`` block in the active settings.yaml is merged on top of the target
+    (after every file), e.g. to run a whole sample with a different spectrum.errors into a
+    separate output_root. Being part of the config, it enters every stage's config hash.
+    """
     path = Path(path).resolve()
     defaults = _load_yaml(DEFAULTS_PATH)
     files = _config_files(path)
@@ -424,6 +441,11 @@ def load_config(path):
         where = "" if source == path else "{}: ".format(source)
         _check_file(defaults, layer, where, errors)
         user = _overlay(user, layer, "", where, errors)
+    overrides, settings_path = settings_overrides()
+    if overrides:
+        where = "{} config_overrides: ".format(settings_path)
+        _check_file(defaults, overrides, where, errors)
+        user = _overlay(user, overrides, "", where, errors)
     data = _merge(defaults, user, "", [])     # unknown keys were reported file by file above
     data["include"] = [str(source) for source, _ in files[:-1]]
 
@@ -476,6 +498,10 @@ def load_config(path):
         errors.append("muse.wave_medium must be 'air' or 'vacuum'")
     if data["spectrum"].get("extraction") not in ("segmap", "circle"):
         errors.append("spectrum.extraction must be 'segmap' or 'circle'")
+    if data["spectrum"].get("background") not in ("masked", "ring"):
+        errors.append("spectrum.background must be 'masked' or 'ring'")
+    if data["spectrum"].get("errors") not in ("empirical", "propagated", "legacy"):
+        errors.append("spectrum.errors must be 'empirical', 'propagated' or 'legacy'")
     if data["spectrum"].get("extraction") == "circle" and not data["spectrum"].get("aperture_kpc"):
         errors.append("spectrum.extraction 'circle' needs spectrum.aperture_kpc")
     if data["reddening"].get("source") not in ("catalog", "table"):

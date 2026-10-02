@@ -1,9 +1,13 @@
-"""spectrum: the target's MUSE spectrum, annulus contamination subtracted.
+"""spectrum: the target's MUSE spectrum, local background subtracted, with empirical errors.
 
 Sums the cube over the target's SExtractor segment on the MUSE grid (or a circle), and
-subtracts the mean spectrum of the clean annulus spaxels (seg == 0) scaled to the number
-of galaxy spaxels (see markhor.extract). Writes spectrum_1d.fits plus the two diagnostics
-of the pre-markhor spectrometry/contamination.py.
+subtracts the mean spectrum of the background spaxels scaled to the number of galaxy
+spaxels. The background region is ``spectrum.background`` (masked: HUDF style, every
+segment grown by bkg_gap_arcsec and white-light continuum sources excluded; ring: the
+legacy annulus) and the errors ``spectrum.errors`` (empirical: calibrated on copies of the
+aperture on empty sky; propagated; legacy) -- see markhor.extract. Writes spectrum_1d.fits,
+noise.npz (empirical errors) and the two diagnostics of the pre-markhor
+spectrometry/contamination.py.
 
 With ``muse.valid_spaxels: stat`` the spaxels without usable data (``extract.valid_spaxels``:
 off the exposure footprint, STAT = 0) are dropped from the galaxy aperture -- a warning,
@@ -95,24 +99,50 @@ def run(ctx):
         aperture_as = float(sp.aperture_kpc) * as_per_kpc
         galaxy = extract.circle_aperture_mask(wcs, (ny, nx), ra, dec, aperture_as)
         ctx.log.info("circular aperture %.2f kpc = %.2f arcsec", float(sp.aperture_kpc), aperture_as)
-    annulus = extract.annulus_mask((ny, nx), cx, cy, pix, r_in, r_out)
-    clean = annulus & (seg_on_muse == 0)
+    bkg_mode = str(sp.get("background", "ring"))
+    err_mode = str(sp.get("errors", "legacy"))
     n_gal_invalid = n_ann_invalid = None
     if valid is not None:
         galaxy, n_gal_invalid = _drop_invalid_galaxy(ctx, galaxy, valid, edge_ok=(mode == "stat_edge"))
-        n_ann_invalid = int(np.count_nonzero(clean & ~valid))
-        clean = clean & valid
-    ctx.log.info("galaxy: %d spaxels (%s, segment %d); annulus: %d spaxels, %d clean%s",
-                 galaxy.sum(), sp.extraction, seg_id, annulus.sum(), clean.sum(),
-                 "" if valid is None else "; invalid spaxels dropped: {} galaxy, {} clean "
-                 "annulus".format(n_gal_invalid, n_ann_invalid))
+    segments = (seg_on_muse != 0) | galaxy
+    sources = None
+    if bkg_mode == "ring":
+        annulus = extract.annulus_mask((ny, nx), cx, cy, pix, r_in, r_out)
+        clean = annulus & (seg_on_muse == 0)
+        if valid is not None:
+            n_ann_invalid = int(np.count_nonzero(clean & ~valid))
+            clean = clean & valid
+        bkg_radius = r_out
+    else:
+        gap_pix = float(sp.bkg_gap_arcsec) / pix
+        sources = extract.continuum_sources(extract.continuum_image(info), valid)
+        exclude = extract.grown_mask(segments, gap_pix) | sources
+        clean, bkg_radius = extract.background_mask(
+            exclude, cx, cy, pix, float(sp.bkg_radius_arcsec), valid, int(sp.bkg_min_spaxels),
+            float(sp.bkg_max_radius_arcsec))
+        annulus = extract.annulus_mask((ny, nx), cx, cy, pix, 0.0, bkg_radius)
+        r_in, r_out, r_in_kpc, r_out_kpc = 0.0, bkg_radius, 0.0, bkg_radius / as_per_kpc
+        if valid is not None:
+            n_ann_invalid = int(np.count_nonzero(annulus & ~valid))
+        if clean.sum() < int(sp.bkg_min_spaxels):
+            ctx.log.warning("only %d background spaxels within %.1f\" (bkg_min_spaxels %d)",
+                            clean.sum(), bkg_radius, int(sp.bkg_min_spaxels))
+        ctx.log.info("background (masked): segments grown by %.2f\", %d white-light source "
+                     "spaxels excluded, radius %.1f\"", float(sp.bkg_gap_arcsec),
+                     int(sources.sum()), bkg_radius)
+    ctx.log.info("galaxy: %d spaxels (%s, segment %d); background: %d spaxels (%s)%s",
+                 galaxy.sum(), sp.extraction, seg_id, clean.sum(), bkg_mode,
+                 "" if valid is None else "; invalid spaxels dropped: {} galaxy, {} background "
+                 "region".format(n_gal_invalid, n_ann_invalid))
 
-    margin = int(r_out * 2.5 / pix)     # contamination.py:261, the mask-figure crop
+    margin = int(max(r_out, 1.0) * 2.5 / pix)     # contamination.py:261, the mask-figure crop
     cyi = int(round(cy))
     t1 = time.time()
     res = extract.extract_spectrum(info, galaxy, clean, subtract=bool(sp.subtract_contamination),
-                                   extra_rows=range(cyi - margin, cyi + margin), log=ctx.log)
+                                   extra_rows=range(cyi - margin, cyi + margin), log=ctx.log,
+                                   errors="legacy" if err_mode == "legacy" else "propagated")
     ctx.log.info("read the cube in %.1f s", time.time() - t1)
+    noise = _apply_errors(ctx, res, err_mode, info, galaxy, segments, sources, valid, cx, cy, pix)
     _warn_bad_spaxels(ctx, res, galaxy)
     bkg_frac, bkg_frac_lines = _bkg_fraction_guard(ctx, res)
 
@@ -120,11 +150,19 @@ def run(ctx):
         "medium": medium, "z": z, "seg_id": seg_id, "n_annulus": int(annulus.sum()),
         "r_in_kpc": r_in_kpc, "r_out_kpc": r_out_kpc, "aperture_as": aperture_as,
         "offset": offset, "valid_mode": mode, "n_gal_invalid": n_gal_invalid,
-        "n_ann_invalid": n_ann_invalid,
+        "n_ann_invalid": n_ann_invalid, "bkg_mode": bkg_mode, "bkg_radius": bkg_radius,
+        "bkg_gap": float(sp.get("bkg_gap_arcsec") or 0.0) if bkg_mode == "masked" else 0.0,
+        "err_mode": res["err_method"], "n_random": noise.get("n_apertures", 0),
     }
     _write_fits(ctx.product("spectrum"), res, cfg, info, meta)
 
     _plot_spectra(ctx.product("plot"), res, r_in_kpc, r_out_kpc)
+    if noise.get("f") is not None:
+        np.savez(str(ctx.product("noise")), wave=res["wave"], f=noise["f"], f_raw=noise["f_raw"],
+                 nmad=noise["nmad"], sig_stat=noise["sig_stat"], percentiles=noise["percentiles"],
+                 percentile_levels=np.array([2.5, 16, 50, 84, 97.5]), tail_frac=noise["tail_frac"],
+                 sky=noise["sky"], n_apertures=np.int64(noise["n_apertures"]),
+                 n_gal=np.int64(res["n_gal"]))
     if sp.extraction == "segmap":
         yx = np.where(galaxy)
         r_fig = np.sqrt(np.mean((yx[0] - cy) ** 2 + (yx[1] - cx) ** 2)) * pix
@@ -157,6 +195,15 @@ def run(ctx):
         "n_valid_pixels": int(good.sum()),
         "median_snr_per_pixel": float(np.median(snr)) if snr.size else None,
         "median_err_bg_over_err_muse": _median_ratio(res["err_bg"], res["err_muse"]),
+        "background": bkg_mode,
+        "bkg_radius_arcsec": round(float(bkg_radius), 3),
+        "n_bkg_spaxels": res["n_clean"],
+        "errors": res["err_method"],
+        "n_empty_apertures": noise.get("n_apertures", 0),
+        "median_noise_factor": _median(res["noise_factor"]),
+        "median_err_over_err_prop": _median_ratio(res["err"], res["err_prop"]),
+        "empty_aperture_tail_frac": (_median(noise["tail_frac"]) if noise.get("f") is not None
+                                     else None),
         "bkg_fraction_at_lines": bkg_frac,
         "bkg_fraction_by_line": bkg_frac_lines,
         "seconds": round(time.time() - t0, 1),
@@ -249,6 +296,57 @@ def _warn_bad_spaxels(ctx, res, galaxy):
                         int(galaxy.sum()))
 
 
+def _apply_errors(ctx, res, err_mode, info, galaxy, segments, sources, valid, cx, cy, pix):
+    """Set res["err"] for spectrum.errors; keeps the propagated error as res["err_prop"].
+
+    empirical: f(lambda) x ERR_MUSE from extract.empty_aperture_noise; with too few copies,
+    the propagated error with STAT rescaled by f1^2 = std_bg^2 / mean STAT_bg (smoothed).
+    """
+    sp = ctx.cfg.spectrum
+    res["err_prop"] = res["err"].copy()
+    res["noise_factor"] = np.ones(res["err"].shape)
+    res["err_method"] = err_mode
+    if err_mode != "empirical":
+        return {}
+    if sources is None:     # background: ring has no source mask yet
+        sources = extract.continuum_sources(extract.continuum_image(info), valid)
+    t1 = time.time()
+    noise = extract.empty_aperture_noise(
+        info, galaxy, segments, sources, valid, cx, cy, pix,
+        gap_arcsec=float(sp.bkg_gap_arcsec), radius_arcsec=float(sp.bkg_radius_arcsec),
+        max_radius_arcsec=float(sp.bkg_max_radius_arcsec), min_spaxels=int(sp.bkg_min_spaxels),
+        box_arcsec=float(sp.noise_box_arcsec), avoid_arcsec=float(sp.noise_avoid_arcsec),
+        min_apertures=int(sp.noise_min_apertures), smooth_pix=int(sp.noise_smooth_pix),
+        subtract=bool(res["subtracted"]), log=ctx.log)
+    if noise.get("f") is not None:
+        res["noise_factor"] = noise["f"]
+        res["err"] = noise["f"] * res["err_muse"]
+        ctx.log.info("empirical errors: %d empty apertures, noise factor f median %.2f "
+                     "(16-84%% over wavelength %.2f-%.2f); err / propagated err median %.2f; "
+                     "%.1f s", noise["n_apertures"], np.median(noise["f"]),
+                     np.percentile(noise["f"], 16), np.percentile(noise["f"], 84),
+                     _median_ratio(res["err"], res["err_prop"]) or np.nan, time.time() - t1)
+        return noise
+    with np.errstate(invalid="ignore", divide="ignore"):
+        f1 = np.sqrt(res["bkg_std"] ** 2 / res["stat_bg_mean"])
+    f1[~np.isfinite(f1)] = np.nan
+    f1 = extract._running_nanmedian(f1, int(sp.noise_smooth_pix))
+    f1 = np.where(np.isfinite(f1), f1, np.nanmedian(f1) if np.isfinite(f1).any() else 1.0)
+    res["noise_factor"] = f1
+    res["err"] = np.sqrt((f1 * res["err_muse"]) ** 2 + res["err_bg"] ** 2)
+    res["err_method"] = "empirical_fallback"
+    ctx.log.warning("only %d empty apertures (< %d): errors = propagated with STAT rescaled by "
+                    "the background spaxels' scatter (f1 median %.2f)", noise.get("n_apertures", 0),
+                    int(sp.noise_min_apertures), float(np.median(f1)))
+    return noise
+
+
+def _median(a):
+    a = np.asarray(a, dtype=float)
+    a = a[np.isfinite(a)]
+    return float(np.median(a)) if a.size else None
+
+
 def _median_ratio(a, b):
     ok = np.isfinite(a) & np.isfinite(b) & (b > 0)
     return float(np.median(a[ok] / b[ok])) if ok.any() else None
@@ -260,6 +358,9 @@ def _write_fits(path, res, cfg, info, meta):
     for name, key in (("FLUX", "flux"), ("ERR", "err"), ("ERR_MUSE", "err_muse"),
                       ("ERR_BG", "err_bg"), ("BKG", "bkg")):
         cols.append(fits.Column(name=name, format="D", unit=unit, array=res[key]))
+    if res.get("err_method", "legacy") != "legacy":
+        cols.append(fits.Column(name="ERR_PROP", format="D", unit=unit, array=res["err_prop"]))
+        cols.append(fits.Column(name="NOISEFAC", format="D", array=res["noise_factor"]))
     table = fits.BinTableHDU.from_columns(cols, name="SPECTRUM")
 
     keys = [
@@ -280,7 +381,14 @@ def _write_fits(path, res, cfg, info, meta):
     keys += [
         ("ANNIN_KPC", meta["r_in_kpc"], "annulus inner radius [kpc]"),
         ("ANNOUT_KPC", meta["r_out_kpc"], "annulus outer radius [kpc]"),
-        ("CONTSUB", res["subtracted"], "annulus contamination subtracted"),
+        ("CONTSUB", res["subtracted"], "local background subtracted"),
+        ("BKGMETH", meta.get("bkg_mode", "ring"), "background region: masked | ring"),
+        ("BKGGAP", meta.get("bkg_gap", 0.0), "segments grown by this [arcsec] (masked)"),
+        ("BKGRAD", round(float(meta.get("bkg_radius", meta["r_out_kpc"])), 4),
+         "background region radius [arcsec]"),
+        ("NBKG", res["n_clean"], "background spaxels"),
+        ("ERRMETH", meta.get("err_mode", "legacy"), "ERR: empirical | propagated | legacy"),
+        ("NRAND", meta.get("n_random", 0), "empty apertures behind the empirical ERR"),
         ("COSMO", str(cfg.cosmology), "cosmology for kpc -> arcsec"),
         ("FLUXUNIT", unit, "unit of FLUX, ERR*, BKG"),
         ("EXTRACT", str(cfg.spectrum.extraction), "segmap | circle"),

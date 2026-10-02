@@ -23,6 +23,7 @@ PRODUCTS = {
     },
     "spectrum": {
         "spectrum": "spectrum_1d.fits",
+        "noise": "noise.npz",
         "plot": "contamination.pdf",
         "masks_plot": "contamination_masks.pdf",
     },

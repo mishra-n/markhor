@@ -19,12 +19,25 @@ Parameters (``labels``), in this order:
 A window is the wavelength range +-continuum_half_width around the lines of one continuum
 group (markhor.lines.group_of), fixed at the nominal z; overlapping windows are merged.
 Rest wavelengths are vacuum and are converted to the spectrum's medium.
+
+Line profile (spec ``profile``):
+    pixel_integrated  one Gaussian of sigma_tot^2 = sigma_int^2 + sigma_LSF(centre)^2 (the
+                      analytic convolution of the intrinsic line with the Gaussian LSF),
+                      integrated over each pixel (edges at the midpoints between wavelengths)
+                      and divided by the pixel width. Conserves the line flux for any width
+                      and sub-pixel position.
+    (absent)          the legacy profile of chains from before 2026-10-02: the intrinsic
+                      Gaussian sampled at pixel centres, then convolved numerically with the
+                      LSF (convolve_per_window). Its flux depends on the line's position in
+                      the pixel once sigma_int is below about half a pixel (sigma_v < 30-40
+                      km/s on MUSE).
 """
 
 import json
 from collections import OrderedDict
 
 import numpy as np
+from scipy.special import ndtr
 
 from markhor import lines as L
 
@@ -33,10 +46,11 @@ LSF_HALF_WIDTH = 20.0
 LSF_PADDING = 4.0
 GAUSS_NSIGMA = 5.0
 SQRT_2PI = np.sqrt(2.0 * np.pi)
+PROFILE = "pixel_integrated"
 
 
 def build_spec(fit_lines, z, medium, lsf, continuum_half_width, tie_widths, sigma_v_bounds,
-               dz_bound, flux_scale):
+               dz_bound, flux_scale, profile=PROFILE):
     """Parameterisation for the lines ``fit_lines`` (ordered by wavelength here).
 
     ``flux_scale`` (the spectrum's maximum |flux|) sets the continuum and flux bounds as
@@ -128,6 +142,7 @@ def build_spec(fit_lines, z, medium, lsf, continuum_half_width, tie_widths, sigm
         "lsf_half_width": LSF_HALF_WIDTH,
         "lsf_padding": LSF_PADDING,
         "gauss_nsigma": GAUSS_NSIGMA,
+        **({"profile": profile} if profile else {}),
     }
 
 
@@ -142,6 +157,9 @@ class LineModel(object):
         self.z = float(spec["z"])
         self.medium = spec["medium"]
         self.lsf = spec["lsf"]
+        self.profile = spec.get("profile")
+        if self.profile not in (None, PROFILE):
+            raise ValueError("unknown line profile {!r}".format(self.profile))
         self.windows = spec["windows"]
         self.bounds = np.array(spec["bounds"], dtype=float)
         self.rest = np.array([L.rest_wavelength(n) for n in self.lines])
@@ -223,6 +241,8 @@ class LineModel(object):
         lam = self.rest * (1.0 + self.z + theta[self._dz])
         centres = L.vac_to_air(lam) if self.medium == "air" else lam
         nsig = self.spec["gauss_nsigma"]
+        if self.profile == PROFILE:
+            return pixel_integrated_lines(wave, flux, theta[self._sigma_idx], centres, nsig, self.lsf)
         model = np.zeros(wave.shape)
         for f, sv, c in zip(flux, theta[self._sigma_idx], centres):
             sw = max(sv / L.C_KMS * c, 1e-6)
@@ -244,6 +264,39 @@ class LineModel(object):
             return out_m, out_c
         cont = self.continuum(theta, wave)
         return cont + self.lines_only(theta, wave), cont
+
+
+def pixel_edges(wave):
+    """Pixel edges of an ascending grid: midpoints, the end pixels as wide as their neighbour."""
+    wave = np.asarray(wave, dtype=float)
+    if wave.size < 2:
+        raise ValueError("need at least two wavelengths")
+    mid = 0.5 * (wave[1:] + wave[:-1])
+    return np.concatenate(([wave[0] - (mid[0] - wave[0])], mid, [wave[-1] + (wave[-1] - mid[-1])]))
+
+
+def pixel_integrated_lines(wave, flux, sigma_v, centres, nsig=GAUSS_NSIGMA, lsf="muse_udf"):
+    """Lines as LSF-broadened Gaussians integrated over each pixel of an ascending ``wave``.
+
+    sigma_tot^2 = (sigma_v / c * centre)^2 + lsf_sigma(centre)^2; pixel i holds
+    flux * [Phi((b_i - c) / sigma_tot) - Phi((a_i - c) / sigma_tot)] / (b_i - a_i), with
+    a_i, b_i its edges (pixel_edges). Pixels beyond nsig sigma_tot of a line get none of it.
+    """
+    wave = np.asarray(wave, dtype=float)
+    edges = pixel_edges(wave)
+    width = edges[1:] - edges[:-1]
+    model = np.zeros(wave.shape)
+    centres = np.atleast_1d(np.asarray(centres, dtype=float))
+    lsf_sig = np.atleast_1d(L.lsf_sigma(centres, lsf))
+    for f, sv, c, sl in zip(np.atleast_1d(flux), np.atleast_1d(sigma_v), centres, lsf_sig):
+        st = np.sqrt((sv / L.C_KMS * c) ** 2 + sl ** 2)
+        lo = max(int(edges.searchsorted(c - nsig * st, side="right")) - 1, 0)
+        hi = min(int(edges.searchsorted(c + nsig * st, side="left")), wave.size)
+        if hi <= lo:
+            continue
+        cdf = ndtr((edges[lo:hi + 1] - c) / st)
+        model[lo:hi] += f * (cdf[1:] - cdf[:-1]) / width[lo:hi]
+    return model
 
 
 def convolve_per_window(wave, model, centres, half_width=LSF_HALF_WIDTH, padding=LSF_PADDING,
@@ -312,9 +365,11 @@ def evaluate(chain, wave, theta=None):
     chain : dict or NpzFile
         The loaded chain.npz (``dict(np.load(path))``).
     wave : array
-        Wavelengths [A] in the fitted spectrum's medium (``chain["medium"]``). The LSF is
-        applied numerically on this grid, so it must be uniformly spaced; any sampling
-        (e.g. 10x finer than MUSE) works.
+        Wavelengths [A] in the fitted spectrum's medium (``chain["medium"]``), ascending.
+        With the pixel-integrated profile any sampling gives each pixel's mean flux density
+        (a finer grid draws the continuous profile). The legacy profile (chains without
+        ``profile``) applies the LSF numerically on this grid: uniform spacing only, and
+        not flux-conserving for narrow lines.
     theta : None, (n_par,) or (m, n_par)
         Parameter vector(s) in the order of ``chain["labels"]``. None: the per-parameter
         posterior median of ``chain["samples"]``.

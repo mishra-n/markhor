@@ -1,4 +1,4 @@
-"""MUSE spectrum extraction with annulus contamination subtraction.
+"""MUSE spectrum extraction with local background subtraction and empirical errors.
 
 One implementation for both apertures: the SExtractor segment reprojected onto the MUSE
 grid (``segmap``) or a circle (``circle``). Ported from the pre-markhor
@@ -9,12 +9,33 @@ main.py:107-127 (cube units -> cgs) and spectrometry/utils.py extract_muse_spect
 The cube is read in wavelength chunks, and only the rows the masks touch, so a
 several-GB cube costs a few hundred MB of memory.
 
+Background region (``spectrum.background``):
+    masked  MUSE HUDF style (Inami et al. 2017): the valid spaxels within a radius of the
+            target outside every segment (the galaxy's included) grown by a gap of about the
+            MUSE PSF, and outside continuum sources the segmentation map lacks
+            (``background_mask``). Its mean per wavelength is the background.
+    ring    the legacy annulus: seg == 0 spaxels between annulus_kpc radii. Its inner
+            radius (1 kpc) is below one spaxel, so it starts at the segment edge.
+
+Errors (``spectrum.errors``; FLUX = sum_gal DATA - n_gal mean_bg):
+    empirical   f(lambda) sqrt(sum_gal STAT), f calibrated on copies of the galaxy aperture
+                placed on empty sky and background-subtracted the same way (the method of
+                MAGG, Lofthouse et al. 2020, and MUDF, Fossati et al. 2019;
+                ``empty_aperture_noise``). It carries what STAT misses: correlated noise
+                from the resampling, residual systematics, the background estimate's own
+                noise and non-Gaussian tails.
+    propagated  sqrt(sum_gal STAT + n_gal^2 sigma_bg^2 / n_bg), the variance of the
+                difference of the galaxy sum and the scaled background mean.
+    legacy      sqrt(sum_gal STAT + n_gal sigma_bg^2), the pre-2026-10-02 formula, off by
+                n_bg / n_gal in its background term.
+
 Spaxel validity (``valid_spaxels``, config ``muse.valid_spaxels``): off the exposure
 footprint the CUBS cubes carry finite, non-zero DATA (a near-constant residual) with
 STAT = 0, so a finite-DATA test alone keeps them. The AO notch is DATA = NaN, STAT = 0 on
 every spaxel.
 """
 
+import math
 import warnings
 from collections import OrderedDict
 
@@ -30,6 +51,8 @@ FLAM = u.erg / u.s / u.cm ** 2 / u.AA
 FLAM_STR = "erg/s/cm2/Angstrom"
 
 VALID_SPAXEL_MODES = ("stat", "stat_edge", "none")
+BACKGROUND_MODES = ("masked", "ring")
+ERROR_MODES = ("empirical", "propagated", "legacy")
 STAT_MODES = ("stat", "stat_edge")   # modes that mask spaxels without valid data
 
 # Strong lines behind the spectrum stage's bkg_fraction_at_lines guard, used when the
@@ -212,6 +235,77 @@ def valid_spaxels(cube, n_planes=16, min_frac=0.5, log=None, return_info=False):
     return valid
 
 
+def robust_sigma(x):
+    """1.4826 x the median absolute deviation of the finite values (NaN below 3 of them)."""
+    x = np.asarray(x, dtype=float)
+    x = x[np.isfinite(x)]
+    if x.size < 3:
+        return float("nan")
+    return float(1.4826 * np.median(np.abs(x - np.median(x))))
+
+
+def continuum_image(info, n_planes=40, lo=6000.0, hi=8500.0):
+    """Median over ``n_planes`` evenly spaced planes of DATA in [lo, hi] A: a continuum map."""
+    ks = np.where((info.wave >= lo) & (info.wave <= hi))[0]
+    if ks.size == 0:
+        ks = np.arange(info.shape[0])
+    ks = ks[np.unique(np.linspace(0, ks.size - 1, max(1, int(n_planes))).astype(int))]
+    with fits.open(info.path, memmap=False) as hdul:
+        sec = hdul[info.data_ext].section
+        stack = np.stack([np.asarray(sec[int(k)], dtype=float) for k in ks])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmedian(stack, axis=0)
+
+
+def continuum_sources(image, valid=None, nsig=3.0, dilate=2):
+    """Spaxels above median + nsig robust sigma of the valid ones, grown by ``dilate`` spaxels."""
+    from scipy import ndimage
+    img = np.asarray(image, dtype=float)
+    ok = np.isfinite(img) if valid is None else (np.asarray(valid, dtype=bool) & np.isfinite(img))
+    if not ok.any():
+        return np.zeros(img.shape, dtype=bool)
+    med = np.median(img[ok])
+    sig = robust_sigma(img[ok] - med)
+    with np.errstate(invalid="ignore"):
+        mask = ok & (img > med + nsig * sig)
+    if dilate:
+        mask = ndimage.binary_dilation(mask, iterations=int(dilate))
+    return mask
+
+
+def grown_mask(mask, gap_pix):
+    """``mask`` grown by ``gap_pix`` spaxels (Euclidean): every spaxel within gap_pix of it."""
+    from scipy import ndimage
+    mask = np.asarray(mask, dtype=bool)
+    if gap_pix <= 0 or not mask.any():
+        return mask.copy()
+    return ndimage.distance_transform_edt(~mask) <= float(gap_pix)
+
+
+def background_mask(exclude, cx, cy, pix_arcsec, radius_arcsec, valid=None, min_spaxels=100,
+                    max_radius_arcsec=6.0, step_arcsec=0.5):
+    """(mask, radius used): spaxels within the radius of (cx, cy), not excluded, valid.
+
+    ``exclude`` is what may not count as background (the grown segments and the continuum
+    sources). The radius grows by ``step_arcsec`` until ``min_spaxels`` remain or it reaches
+    ``max_radius_arcsec``.
+    """
+    exclude = np.asarray(exclude, dtype=bool)
+    ny, nx = exclude.shape
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    r = np.hypot(xx - cx, yy - cy) * pix_arcsec
+    ok = ~exclude
+    if valid is not None:
+        ok &= np.asarray(valid, dtype=bool)
+    radius = float(radius_arcsec)
+    while True:
+        mask = ok & (r <= radius)
+        if mask.sum() >= min_spaxels or radius >= max_radius_arcsec:
+            return mask, radius
+        radius = min(radius + step_arcsec, float(max_radius_arcsec))
+
+
 def annulus_mask(shape, cx, cy, pix_arcsec, inner_arcsec, outer_arcsec):
     """inner < r <= outer around the (fractional) pixel centre (contamination.py:142-143)."""
     ny, nx = shape
@@ -247,26 +341,31 @@ def circle_aperture_mask(wcs, shape, ra, dec, radius_arcsec):
 # ---------------------------------------------------------------------------
 
 def extract_spectrum(info, galaxy_mask, clean_mask, subtract=True, extra_rows=(),
-                     chunk_mb=128.0, log=None):
-    """Sum the galaxy spaxels and subtract the clean-annulus background.
+                     chunk_mb=128.0, log=None, errors="legacy"):
+    """Sum the galaxy spaxels and subtract the mean of the background spaxels (``clean_mask``).
 
-    Port of contamination.py:130-186. Per wavelength, with n = number of galaxy spaxels:
+    Port of contamination.py:130-186. Per wavelength, with n = number of galaxy spaxels and
+    m = number of background spaxels:
 
-        FLUX     = sum_gal DATA - n * mean_ann            (if subtracted)
-        ERR      = sqrt(sum_gal STAT + n * std_ann^2)     (std: nanstd, ddof=1)
+        FLUX     = sum_gal DATA - n * mean_bg             (if subtracted)
         ERR_MUSE = sqrt(sum_gal STAT)
-        ERR_BG   = sqrt(n) * std_ann
-        BKG      = n * mean_ann
+        BKG      = n * mean_bg
+        legacy:     ERR_BG = sqrt(n) * std_bg,  ERR = sqrt(ERR_MUSE^2 + ERR_BG^2)
+        propagated (and empirical, before its noise factor is applied by the caller):
+                    ERR_BG = n * std_bg / sqrt(m), ERR = sqrt(ERR_MUSE^2 + ERR_BG^2)
+        (std: nanstd, ddof=1)
 
     Non-finite galaxy spaxels propagate (as in the legacy sum); non-finite annulus spaxels
     are ignored. Without subtraction (or without clean annulus spaxels) FLUX is the plain
     sum, ERR = ERR_MUSE and ERR_BG = BKG = 0. All outputs are cgs.
 
     Returns a dict with those columns (wave, flux, err, err_muse, err_bg, bkg), the galaxy
-    sum before subtraction (flux_raw), the per-spaxel annulus mean and std (bkg_mean,
-    bkg_std), the spaxel counts, and a white-light image (nanmean over wavelength) filled on
-    the rows that were read.
+    sum before subtraction (flux_raw), the per-spaxel background mean and std (bkg_mean,
+    bkg_std), the background spaxels' mean STAT (stat_bg_mean), the spaxel counts, and a
+    white-light image (nanmean over wavelength) filled on the rows that were read.
     """
+    if errors not in ERROR_MODES:
+        raise ValueError("errors must be one of {}, not {!r}".format(ERROR_MODES, errors))
     galaxy_mask = np.asarray(galaxy_mask, dtype=bool)
     clean_mask = np.asarray(clean_mask, dtype=bool)
     nw, ny, nx = info.shape
@@ -291,6 +390,7 @@ def extract_spectrum(info, galaxy_mask, clean_mask, subtract=True, extra_rows=()
     var_sum = np.empty(nw)
     bkg_mean = np.zeros(nw)
     bkg_std = np.zeros(nw)
+    stat_bg_mean = np.zeros(nw)
     white_sum = np.zeros((y1 - y0, nx))
     white_n = np.zeros((y1 - y0, nx))
     with fits.open(info.path, memmap=False) as hdul:     # sections are read on demand
@@ -309,6 +409,9 @@ def extract_spectrum(info, galaxy_mask, clean_mask, subtract=True, extra_rows=()
                     warnings.simplefilter("ignore", RuntimeWarning)
                     bkg_mean[k0:k1] = np.nanmean(bg, axis=1)
                     bkg_std[k0:k1] = np.nanstd(bg, axis=1, ddof=1)
+                    vb = var[:, cln]
+                    vb[~np.isfinite(vb) | (vb <= 0)] = np.nan
+                    stat_bg_mean[k0:k1] = np.nanmean(vb, axis=1)
             finite = np.isfinite(data)
             white_sum += np.where(finite, data, 0.0).sum(axis=0)
             white_n += finite.sum(axis=0)
@@ -320,7 +423,10 @@ def extract_spectrum(info, galaxy_mask, clean_mask, subtract=True, extra_rows=()
         log.warning("no clean annulus spaxels: contamination NOT subtracted")
     if subtracted:
         flux = flux_sum - n_gal * bkg_mean
-        var_bg = n_gal * (bkg_std ** 2)
+        if errors == "legacy":
+            var_bg = n_gal * (bkg_std ** 2)
+        else:
+            var_bg = n_gal ** 2 * (bkg_std ** 2) / n_clean
         var_tot = var_sum + var_bg
     else:
         flux = flux_sum
@@ -341,6 +447,7 @@ def extract_spectrum(info, galaxy_mask, clean_mask, subtract=True, extra_rows=()
         "flux_raw": flux_sum * s,
         "bkg_mean": bkg_mean * s,
         "bkg_std": bkg_std * s,
+        "stat_bg_mean": stat_bg_mean * s * s,
         "n_gal": n_gal,
         "n_clean": n_clean,
         "subtracted": subtracted,
@@ -391,3 +498,143 @@ def bkg_fraction_at_lines(wave, flux, bkg, z, medium="air", lsf="muse_udf", name
 def _bkg_ratio(flux, bkg):
     total = float(np.sum(flux + bkg))
     return float(np.sum(bkg)) / total if total > 0 else float("nan")
+
+
+# ---------------------------------------------------------------------------
+# empirical errors from empty apertures
+# ---------------------------------------------------------------------------
+
+def _running_nanmedian(x, width):
+    """Running median over ``width`` (odd) samples, ignoring NaN; NaN where a window has none."""
+    x = np.asarray(x, dtype=float)
+    width = max(1, int(width) | 1)
+    if width == 1 or x.size < width:
+        return x.copy()
+    pad = width // 2
+    xp = np.concatenate([np.full(pad, np.nan), x, np.full(pad, np.nan)])
+    win = np.lib.stride_tricks.sliding_window_view(xp, width)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmedian(win, axis=1)
+
+
+def aperture_copies(galaxy_mask, exclude, valid, cx, cy, pix_arcsec, box_arcsec=30.0,
+                    avoid_arcsec=2.0):
+    """Non-overlapping translated copies of the galaxy aperture on empty, valid spaxels.
+
+    Copies sit on a grid stepped by the aperture's bounding box (+1 spaxel) within a
+    ``box_arcsec`` square around (cx, cy); a copy is kept when every one of its spaxels is
+    valid and outside ``exclude``, and it lies at least ``avoid_arcsec`` beyond the
+    aperture's own extent from the target. Returns a list of (mask, centre x, centre y).
+    """
+    gal = np.asarray(galaxy_mask, dtype=bool)
+    ny, nx = gal.shape
+    ys, xs = np.nonzero(gal)
+    ry, rx = int(round(ys.mean())), int(round(xs.mean()))
+    dy, dx = ys - ry, xs - rx
+    h, w = int(dy.max() - dy.min() + 1), int(dx.max() - dx.min() + 1)
+    extent = float(np.hypot(dy, dx).max())
+    half = 0.5 * box_arcsec / pix_arcsec
+    ok = ~np.asarray(exclude, dtype=bool)
+    if valid is not None:
+        ok &= np.asarray(valid, dtype=bool)
+    out = []
+    for yc in np.arange(int(round(cy - half)), int(round(cy + half)) + 1, h + 1):
+        for xc in np.arange(int(round(cx - half)), int(round(cx + half)) + 1, w + 1):
+            if math.hypot(xc - cx, yc - cy) < 2 * extent + avoid_arcsec / pix_arcsec:
+                continue
+            yy, xx = yc + dy, xc + dx
+            if yy.min() < 0 or xx.min() < 0 or yy.max() >= ny or xx.max() >= nx:
+                continue
+            if not ok[yy, xx].all():
+                continue
+            m = np.zeros((ny, nx), dtype=bool)
+            m[yy, xx] = True
+            out.append((m, float(xc), float(yc)))
+    return out
+
+
+def empty_aperture_noise(info, galaxy_mask, segments, sources, valid, cx, cy, pix_arcsec,
+                         gap_arcsec=0.8, radius_arcsec=3.0, max_radius_arcsec=6.0,
+                         min_spaxels=100, box_arcsec=60.0, avoid_arcsec=2.0, min_apertures=20,
+                         smooth_pix=41, sky_factor=1.5, subtract=True, chunk_mb=128.0, log=None):
+    """The noise factor f(lambda) of the galaxy aperture, from copies of it on empty sky.
+
+    Every copy (``aperture_copies``) is background-subtracted exactly like the galaxy (unless
+    ``subtract`` is False, as for a galaxy spectrum without subtraction): the mean of its own
+    masked region (``background_mask``, with all ``segments`` and the copy
+    grown by ``gap_arcsec``, and ``sources``, excluded). Per wavelength
+
+        f_raw = NMAD(copy fluxes) / median(sqrt(sum_copy STAT)),
+
+    smoothed by a running median over ``smooth_pix`` pixels, except at sky lines (where the
+    copies' median STAT error exceeds ``sky_factor`` x its own running median), which keep
+    f_raw, as MUSE-Wide does for its background correction. The galaxy error is then
+    f sqrt(sum_gal STAT).
+
+    Returns a dict: n_apertures, and with at least ``min_apertures`` copies f, f_raw, nmad,
+    sig_stat, percentiles (2.5, 16, 50, 84, 97.5 of the copy fluxes, cgs), tail_frac (share
+    of copies beyond 3 NMAD) and sky (bool); f is None with too few copies.
+    """
+    gap_pix = gap_arcsec / pix_arcsec
+    seg_grown = grown_mask(segments, gap_pix)
+    exclude = seg_grown | np.asarray(sources, dtype=bool) | grown_mask(galaxy_mask, gap_pix)
+    copies = []
+    for m, xc, yc in aperture_copies(galaxy_mask, exclude, valid, cx, cy, pix_arcsec,
+                                     box_arcsec, avoid_arcsec):
+        bg, _ = background_mask(exclude | grown_mask(m, gap_pix), xc, yc, pix_arcsec,
+                                radius_arcsec, valid, min_spaxels, max_radius_arcsec)
+        if bg.sum() >= min_spaxels:
+            copies.append((m, bg))
+    out = {"n_apertures": len(copies), "f": None}
+    if log is not None:
+        log.info("empty apertures: %d copies of the %d-spaxel aperture within %.0f\"",
+                 len(copies), int(np.sum(galaxy_mask)), box_arcsec)
+    if len(copies) < min_apertures:
+        return out
+
+    nw, ny, nx = info.shape
+    used = np.zeros((ny, nx), dtype=bool)
+    for m, bg in copies:
+        used |= m | bg
+    rows = np.where(used.any(axis=1))[0]
+    y0, y1 = int(rows.min()), int(rows.max()) + 1
+    local = [(m[y0:y1], bg[y0:y1], int(m.sum())) for m, bg in copies]
+    step = max(1, int(chunk_mb * 1e6 / (8.0 * (y1 - y0) * nx)))
+    flux = np.empty((len(copies), nw))
+    var = np.empty((len(copies), nw))
+    with fits.open(info.path, memmap=False) as hdul:
+        dsec = hdul[info.data_ext].section
+        vsec = hdul[info.stat_ext].section
+        for k0 in range(0, nw, step):
+            k1 = min(nw, k0 + step)
+            data = np.asarray(dsec[k0:k1, y0:y1, :], dtype=np.float64)
+            stat = np.asarray(vsec[k0:k1, y0:y1, :], dtype=np.float64)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                for j, (m, bg, n) in enumerate(local):
+                    flux[j, k0:k1] = np.sum(data[:, m], axis=1)
+                    if subtract:
+                        flux[j, k0:k1] -= n * np.nanmean(data[:, bg], axis=1)
+                    var[j, k0:k1] = np.sum(stat[:, m], axis=1)
+            del data, stat
+    s = info.flux_scale
+    flux *= s
+    var *= s * s
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        med = np.nanmedian(flux, axis=0)
+        nmad = 1.4826 * np.nanmedian(np.abs(flux - med), axis=0)
+        sig_stat = np.nanmedian(np.sqrt(np.where(var > 0, var, np.nan)), axis=0)
+        f_raw = nmad / sig_stat
+        tail = np.nanmean(np.abs(flux - med) > 3.0 * nmad, axis=0)
+        pct = np.nanpercentile(flux, [2.5, 16, 50, 84, 97.5], axis=0)
+    f_raw[~np.isfinite(f_raw)] = np.nan
+    smooth = _running_nanmedian(f_raw, smooth_pix)
+    sky = np.isfinite(sig_stat) & (sig_stat > sky_factor * _running_nanmedian(sig_stat, smooth_pix))
+    f = np.where(sky & np.isfinite(f_raw), f_raw, smooth)
+    fill = np.nanmedian(f) if np.isfinite(f).any() else 1.0
+    f = np.where(np.isfinite(f), f, fill)
+    out.update(f=f, f_raw=f_raw, nmad=nmad, sig_stat=sig_stat, percentiles=pct, tail_frac=tail,
+               sky=sky)
+    return out
