@@ -113,6 +113,18 @@ def draw_sfms_panel(ax, sfr, z, *, logm_range=(7.0, 9.5), label_fs=13, tick_fs=N
                         zorder=5, label="Photometric SFR (SED)")
         line = _point(sfr.get("logsfr_line"))
         lim = sfr.get("logsfr_line_limit")
+        kind = sfr.get("logsfr_line_kind")
+        if kind == "unconstrained":
+            lim = None                  # an uncorrected limit of an undetected line bounds nothing
+        if line is not None and kind == "lower_limit":
+            line_name = str(sfr.get("line") or "")
+            label = LINE_SFR_LABELS.get(line_name,
+                                        r"{} SFR".format(tex_escape(line_name) or "Line"))
+            ax.errorbar(x, line[0], yerr=0.3, lolims=True, xerr=xerr, fmt="^",
+                        markerfacecolor="white", ms=ms, markeredgecolor=CORAL, ecolor=CORAL,
+                        elinewidth=1 * lw_scale, capsize=0.6 * ms, capthick=1 * lw_scale, zorder=5,
+                        label=label + " (no dust corr., lower limit)")
+            line = None
         if line is None and lim:
             line_name = str(sfr.get("line") or "")
             label = LINE_SFR_LABELS.get(line_name,

@@ -12,6 +12,7 @@ from markhor.registry import STAGES
 PLUGINS = [
     ("field", "markhor.fieldbuild", "per-field configs built from the survey data (field build/show)"),
     ("sample", "markhor.sample", "galaxy samples: list/status/init/run/table/validate/build-dwarfs"),
+    ("fluxcal", "markhor.fluxcal", "MUSE flux calibration against point-source photometry (all MUSE fields)"),
 ]
 
 

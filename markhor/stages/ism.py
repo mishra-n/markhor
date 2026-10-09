@@ -170,7 +170,10 @@ def run(ctx):
         indices=mcfg.indices, grid=list(mcfg.grid), prior=mcfg.prior,
         bimodal_min_weight=float(mcfg.bimodal_min_weight), calibration=mcfg.calibration,
         diagrams=list(icfg.diagrams), use_pp04=bool(icfg.pp04),
-        rng=np.random.default_rng([seed, 0]))
+        rng=np.random.default_rng([seed, 0]), dust_known=dust_rec["method"] in ("balmer", "sed"))
+    dust_rec["dust_known"] = dust_rec["method"] in ("balmer", "sed")
+    if not dust_rec["dust_known"]:
+        ctx.log.info("no dust correction: dust-sensitive indices (R2, O32, R23, ...) enter one-sided")
 
     out = OrderedDict([
         ("dust", dust_rec),

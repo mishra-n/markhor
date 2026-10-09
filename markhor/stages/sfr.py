@@ -14,7 +14,17 @@ Dust (cfg.sfr.dust), applied per draw of calib_lines/line_posteriors.npz:
           same Calzetti curve as the stars (eta = 1 unless the dust fit_instructions set it),
           so A_V,gas = eta A_V,SED.
   none    no correction (what the pre-markhor analysis did).
-  auto    balmer if the second line has S/N >= cfg.sfr.min_snr_decrement, else sed.
+  auto    balmer if the second line has S/N >= cfg.sfr.min_snr_decrement, else none: the
+          gas attenuation is not assumed from the stars (no A_V,gas = eta A_V,SED), so the
+          uncorrected line SFR is a lower limit.
+
+Kind of the line SFR (sfr.json ``logsfr_line_kind``, and ``delta_ms_kind`` alike):
+  value          dust-corrected (balmer, or an explicit sed) and the line detected
+  upper_limit    dust-corrected and the line below cfg.sfr.min_snr_line: logsfr_line_limit
+  lower_limit    no dust correction (dust none) and the line detected: logsfr_line holds the
+                 uncorrected SFR, which dust can only raise
+  unconstrained  no dust correction and the line undetected: logsfr_line_limit is kept for
+                 reference (flag ``not_a_limit``) but bounds nothing, as dust could raise it
 
 S/N: every S/N decision (the decrement's second line, the upper limit, the reddening flag)
 is made on the measured fluxes (line_posteriors.npz flux_uncorrected), not on the fluxes
@@ -135,20 +145,25 @@ def dust_correction(method, recipe_line, lines, flux, sed, cfg_sfr, tied_to, eta
             raise ValueError("sfr.dust balmer needs a second, untied Balmer line besides {} "
                              "(lines: {})".format(recipe_line, lines))
     av_sed = None
-    if method in ("auto", "sed") and second is None:
+    if method == "sed":
         av_sed = sed.get("av", AV_KEYS)
         if av_sed is None and method == "sed":
             raise ValueError("sfr.dust sed: sed_products has no A_V")
     if method == "auto":
-        method = "balmer" if second else ("sed" if av_sed is not None else "none")
+        method = "balmer" if second else "none"
         if method == "none":
-            log.warning("sfr.dust auto: no Balmer decrement and no SED A_V; no dust correction")
+            log.warning("sfr.dust auto: no usable Balmer decrement (second line S/N < %.1f); no "
+                        "dust correction -- the line SFR is a lower limit",
+                        cfg_sfr.min_snr_decrement)
 
     record = {"method": method, "requested": requested, "law": "calzetti",
               "r_v": S.R_V_CALZETTI, "av_gas": None, "decrement": None,
               "snr_candidates": snrs, "min_snr_decrement": float(cfg_sfr.min_snr_decrement),
               "decrement_lines": allowed}
     if method == "none":
+        record["note"] = ("no dust correction: the gas attenuation is not assumed from the SED, "
+                          "so the line SFR is a lower limit" if requested == "auto" else
+                          "no dust correction (sfr.dust none): the line SFR is a lower limit")
         return np.zeros(flux.shape[0]), record
     if method == "sed":
         av = np.clip(np.asarray(av_sed, dtype=float), 0.0, None) * eta
@@ -287,11 +302,26 @@ def run(ctx):
     line_flux = flux[:, lines.index(line)]
     line_snr = float(S.snr(flux_meas[:, lines.index(line)]))
     limit = None
-    if not (np.isfinite(line_snr) and line_snr >= float(scfg.min_snr_line)):
+    corrected = dust["method"] != "none"
+    detected = bool(np.isfinite(line_snr) and line_snr >= float(scfg.min_snr_line))
+    kind = ("value" if detected else "upper_limit") if corrected else \
+        ("lower_limit" if detected else "unconstrained")
+    if not detected:
         limit = S.sfr_upper_limit(line_flux, logl, line, scfg.log_c_halpha, a_line, float(scfg.limit_nsigma))
         limit["line_snr"] = line_snr
-        ctx.log.warning("%s S/N %.2f < %.1f: the line SFR is a %.0f-sigma upper limit, log SFR < %.3f",
-                        line, line_snr, float(scfg.min_snr_line), float(scfg.limit_nsigma), limit["logsfr"])
+        if corrected:
+            ctx.log.warning("%s S/N %.2f < %.1f: the line SFR is a %.0f-sigma upper limit, log SFR "
+                            "< %.3f", line, line_snr, float(scfg.min_snr_line),
+                            float(scfg.limit_nsigma), limit["logsfr"])
+        else:
+            limit["not_a_limit"] = True
+            ctx.log.warning("%s S/N %.2f < %.1f and no dust correction: the line SFR is "
+                            "unconstrained (uncorrected %.0f-sigma limit %.3f bounds nothing)",
+                            line, line_snr, float(scfg.min_snr_line), float(scfg.limit_nsigma),
+                            limit["logsfr"])
+    elif not corrected:
+        ctx.log.info("no dust correction: log SFR(%s) > %s (a lower limit)", line,
+                     _fmt(logsfr_meas))
 
     ms = S.main_sequence_params(scfg.main_sequence)
     logm = summary["logmstar"]
@@ -322,6 +352,7 @@ def run(ctx):
         "logsfr_line_meas": None if limit else logsfr_meas,
         "logsfr_line": None if limit else S.inflate(logsfr_meas, extra),
         "logsfr_line_limit": limit,
+        "logsfr_line_kind": kind,
         "logsfr_sed": summary.get("logsfr"),
         "logmstar": logm,
         "main_sequence": {
@@ -334,6 +365,7 @@ def run(ctx):
             "z": cfg.z, "logmstar": logm["p50"], "logsfr_ms": logsfr_ms,
             "delta_ms": None if limit else S.inflate(S.pct(delta), extra),
             "delta_ms_limit": (limit["logsfr"] - float(np.nanmedian(ms_draws))) if limit else None,
+            "delta_ms_kind": kind,
             "delta_ms_sed": delta_sed,
         },
         "n_draws": int(n),
@@ -360,7 +392,7 @@ def run(ctx):
                  "delta_MS line %s, SED %s", scfg.main_sequence, logm["p50"], cfg.z, logsfr_ms,
                  sigma, _fmt(out["main_sequence"]["delta_ms"]), _fmt(delta_sed))
     return {
-        "line": line, "dust": dust["method"], "line_snr": line_snr,
+        "line": line, "dust": dust["method"], "line_snr": line_snr, "logsfr_line_kind": kind,
         "logsfr_line_limit": limit["logsfr"] if limit else None,
         "av_gas": dust["av_gas"], "logsfr_line": out["logsfr_line"],
         "ebv_halpha_hbeta": red["ebv"] if red else None,

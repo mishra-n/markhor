@@ -432,6 +432,63 @@ def compute_indices(species, names=None):
     return OrderedDict((n, compute_index(n, species)) for n in (names or INDICES))
 
 
+# |sum of power x k(lambda)| below this (Calzetti k; 0.5 = 0.05 dex at A_V = 1) counts as
+# dust-insensitive (R3, N2, S2, Ne3O2); above it an index without a dust correction is
+# one-sided.
+DUST_SENSITIVITY_MIN = 0.5
+
+
+def _species_wave(name):
+    members = COMPOSITES.get(name, (name,))
+    return float(np.mean([rest_wavelength(m) for m in members]))
+
+
+def dust_sensitivity(name):
+    """Per term of an index: D = sum over species of power x k(lambda) (Calzetti).
+
+    The observed log index is the true one minus 0.4 E(B-V) D, so D > 0 means dust lowers the
+    index (R2: [OII] is bluer than Hbeta) and D < 0 raises it (O32).
+    """
+    return [float(sum(p * calzetti_k(_species_wave(s)) for s, p in t.items()))
+            for t in INDICES[name][0]]
+
+
+def censor_for_unknown_dust(ixs, min_d=DUST_SENSITIVITY_MIN):
+    """Indices measured without a dust correction, made one-sided where dust matters.
+
+    A dust-sensitive index (any term |D| > min_d, see dust_sensitivity) becomes a lower limit
+    when dust can only have lowered it (every term D > -min_d), an upper limit when it can only
+    have raised it, and unconstrained otherwise or when it already is a limit the other way.
+    Dust-insensitive indices are unchanged.
+    """
+    out = OrderedDict()
+    for name, ix in ixs.items():
+        ix = dict(ix)
+        out[name] = ix
+        if ix["kind"] in ("unavailable", "unconstrained"):
+            continue
+        d = dust_sensitivity(name)
+        if all(abs(v) <= min_d for v in d):
+            continue
+        if all(v > -min_d for v in d):
+            sense = "lower"
+        elif all(v < min_d for v in d):
+            sense = "upper"
+        else:
+            sense = None
+        ix["dust"] = "uncorrected (no dust correction); D = {}".format(
+            ", ".join("{:+.2f}".format(v) for v in d))
+        if sense is None or ix["kind"] not in ("measured", sense):
+            ix["kind"] = "unconstrained"
+            ix["values"] = None
+            ix["reason"] = ("no dust correction: dust-sensitive index ({}) {}".format(
+                ix["dust"], "with mixed sense" if sense is None else
+                "already a limit the other way"))
+        else:
+            ix["kind"] = sense
+    return out
+
+
 def index_record(ix):
     out = OrderedDict()
     out["kind"] = ix["kind"]
@@ -443,6 +500,8 @@ def index_record(ix):
         out["frac_finite"] = float(np.mean(np.isfinite(ix["values"])))
     if ix.get("reason"):
         out["reason"] = ix["reason"]
+    if ix.get("dust"):
+        out["dust"] = ix["dust"]
     return out
 
 
@@ -967,17 +1026,20 @@ def classify(diagram, indices, logmstar=None):
 def analyse(lines, flux, av=None, logmstar=None, absorption=None, min_snr=3.0,
             limit_nsigma=3.0, indices="auto", grid=(7.0, 9.3, 0.005), prior="flat",
             bimodal_min_weight=0.2, calibration="curti2020", diagrams=tuple(DIAGRAMS),
-            use_pp04=True, rng=None):
+            use_pp04=True, rng=None, dust_known=True):
     """Species, indices, metallicity, PP04 and classes of one set of flux draws.
 
     Returns a dict with the ism.json sections ``lines``, ``indices``, ``metallicity`` and
     ``classification`` (JSON-able) plus ``species``, ``index_draws`` (the compute_index
-    dicts) and ``arrays`` (per-draw arrays for ism_draws.npz).
+    dicts) and ``arrays`` (per-draw arrays for ism_draws.npz). Without a dust correction
+    (``dust_known`` False) dust-sensitive indices are one-sided (censor_for_unknown_dust).
     """
     species = build_species(lines, flux, av=av, absorption=absorption, min_snr=min_snr,
                             limit_nsigma=limit_nsigma)
     n = np.atleast_2d(np.asarray(flux)).shape[0]
     ixs = compute_indices(species)
+    if not dust_known:
+        ixs = censor_for_unknown_dust(ixs)
     met, met_arrays = metallicity(ixs, requested=indices, grid=grid, prior=prior,
                                   bimodal_min_weight=bimodal_min_weight, rng=rng,
                                   calibration=calibration, n=n)

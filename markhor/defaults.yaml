@@ -228,7 +228,7 @@ calib_lines:
 
 sfr:
   recipe: auto            # auto (the first fitted of Halpha, Hbeta, Hgamma, Hdelta) | halpha | hbeta | hgamma | hdelta
-  dust: auto              # auto (Balmer decrement if S/N allows, else SED Av) | balmer | sed | none
+  dust: auto              # auto (Balmer decrement if S/N allows, else none: the uncorrected line SFR is a lower limit) | balmer | sed | none
   min_snr_decrement: 3.0
   # The recipe line's S/N below which the line SFR is an upper limit: log SFR of
   # max(median flux, 0) + limit_nsigma x its 1-sigma width (the draws of a non-detection

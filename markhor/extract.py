@@ -36,6 +36,7 @@ every spaxel.
 """
 
 import math
+import re
 import warnings
 from collections import OrderedDict
 
@@ -70,9 +71,14 @@ def unit_scale(unit_str, target=FLAM):
     The numeric prefix (MUSE: ``10**-20``) is kept apart from the physical conversion so
     that a MUSE unit converts by exactly 1e-20, as the pre-markhor main.py parse did.
     """
+    text = str(unit_str).strip()
+    squared = re.match(r"^\((.*)\)\s*\*\*\s*2$", text)     # MUSEQuBES STAT: '(10**(-20)*erg/...)**2'
+    if squared:
+        root = target ** 0.5 if u.Unit(target).is_equivalent(FLAM ** 2) else target
+        return unit_scale(squared.group(1), root) ** 2
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", u.UnitsWarning)
-        unit = u.Unit(str(unit_str).strip(), parse_strict="raise")
+        unit = u.Unit(text, parse_strict="raise")
     core = u.CompositeUnit(1.0, unit.bases, unit.powers)
     return float(unit.scale) * float(core.to(target))
 

@@ -5,3 +5,5 @@ runs_baseline/
 __pycache__/
 *.pyc
 .pytest_cache/
+# figure booklets (regenerable from the runs: scripts/make_booklets.py)
+figures/
