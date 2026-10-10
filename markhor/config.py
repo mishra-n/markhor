@@ -496,8 +496,10 @@ def load_config(path):
         errors.append("segmap.aperture_frame must be 'muse' or 'reference'")
     if data["muse"].get("wave_medium") not in ("air", "vacuum"):
         errors.append("muse.wave_medium must be 'air' or 'vacuum'")
-    if data["spectrum"].get("extraction") not in ("segmap", "circle"):
-        errors.append("spectrum.extraction must be 'segmap' or 'circle'")
+    if data["spectrum"].get("extraction") not in ("segmap", "circle", "fwdmodel"):
+        errors.append("spectrum.extraction must be 'segmap', 'circle' or 'fwdmodel'")
+    if data["spectrum"].get("extraction") == "fwdmodel" and not (data.get("hst_segmap") or {}).get("seg_ids"):
+        errors.append("spectrum.extraction 'fwdmodel' needs a reviewed hst_segmap (markhor sample hst-segments --apply)")
     if data["spectrum"].get("background") not in ("masked", "ring"):
         errors.append("spectrum.background must be 'masked' or 'ring'")
     if data["spectrum"].get("errors") not in ("empirical", "propagated", "legacy"):

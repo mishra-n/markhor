@@ -44,6 +44,9 @@ def run(ctx):
     sp = cfg.spectrum
     z = cfg.z
     t0 = time.time()
+    if sp.extraction == "fwdmodel":
+        from markhor import fwdmodel
+        return fwdmodel.run_stage(ctx)
 
     info = extract.CubeInfo(cfg.muse.cube)
     medium = cfg.muse.wave_medium
@@ -391,7 +394,7 @@ def _write_fits(path, res, cfg, info, meta):
         ("NRAND", meta.get("n_random", 0), "empty apertures behind the empirical ERR"),
         ("COSMO", str(cfg.cosmology), "cosmology for kpc -> arcsec"),
         ("FLUXUNIT", unit, "unit of FLUX, ERR*, BKG"),
-        ("EXTRACT", str(cfg.spectrum.extraction), "segmap | circle"),
+        ("EXTRACT", str(cfg.spectrum.extraction), "segmap | circle | fwdmodel"),
         ("APER_KPC", float(cfg.spectrum.aperture_kpc) if meta["aperture_as"] else 0.0,
          "circle radius [kpc]; 0 for segmap"),
         ("ASTROM", meta["offset"] is not None, "MUSE astrometric offset applied"),

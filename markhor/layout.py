@@ -50,6 +50,7 @@ PRODUCTS = {
         "calib": "calib_samples.npz",
         "posteriors": "sed_posteriors.npz",
         "absorption": "stellar_absorption.npz",
+        "lines": "sed_lines.npz",
     },
     "calib_lines": {
         "table": "line_fluxes.csv",

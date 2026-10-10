@@ -25,7 +25,8 @@ def run(ctx):
 
     phot_csv = ctx.require("phot_correct", "table")
     spec_fits = ctx.require("spectrum", "spectrum") if bp.use_spectrum else None
-    settings = sedfit.settings_from_config(cfg, phot_csv, spec_fits)
+    linefit_summary = ctx.require("linefit", "summary") if sedfit.lines_in_sed(cfg) else None
+    settings = sedfit.settings_from_config(cfg, phot_csv, spec_fits, linefit_summary)
     if spec_fits is not None:
         medium, from_header = sedfit.spectrum_medium(spec_fits, cfg.muse.wave_medium)
         if not from_header:
@@ -41,7 +42,11 @@ def run(ctx):
         log.warning("bagpipes.seed < 0: MultiNest seeds from the clock, the fit is not reproducible")
 
     spectrum, photometry, counts = sedfit.load_fit_data(settings)
-    settings["fit_instructions"] = sedfit.fit_instructions_from_config(cfg)
+    settings["fit_instructions"] = sedfit.fit_instructions_from_config(cfg, settings=settings)
+    if settings.get("lines_in_sed"):
+        block = settings["lines_in_sed"]
+        log.info("lines in the SED model: spectrum %s; photometry only (linefit prior) %s",
+                 ", ".join(block["spec_lines"]) or "none", ", ".join(block["phot_lines"]) or "none")
     settings = sedfit.describe_data(settings, spectrum, photometry)
     log.info("bands %s", ", ".join(settings["bands"]))
     if spectrum is not None:
@@ -57,19 +62,19 @@ def run(ctx):
 
     import bagpipes
     t0 = time.time()
-    with sedfit.bagpipes_workdir(ctx.stage_dir):
+    with sedfit.bagpipes_workdir(ctx.stage_dir), sedfit.line_patch(settings):
         galaxy = sedfit.make_galaxy(settings, spectrum, photometry)
         np.random.seed(settings["seed"])
         fit = bagpipes.fit(galaxy, settings["fit_instructions"])
         with sedfit.seeded_multinest(settings["seed"]):
             fit.fit(verbose=False, n_live=settings["n_live"], sampler="multinest")
-    seconds = time.time() - t0
-    if not ctx.product("posterior").exists():
-        raise RuntimeError("bagpipes wrote no posterior at {}".format(ctx.product("posterior")))
+        seconds = time.time() - t0
+        if not ctx.product("posterior").exists():
+            raise RuntimeError("bagpipes wrote no posterior at {}".format(ctx.product("posterior")))
 
-    samples = np.asarray(fit.results["samples2d"])
-    params = list(fit.fitted_model.params)
-    plot_fit(fit, settings, ctx.product("plot_fit"))
+        samples = np.asarray(fit.results["samples2d"])
+        params = list(fit.fitted_model.params)
+        plot_fit(fit, settings, ctx.product("plot_fit"))
     return {
         "n_live": settings["n_live"],
         "seed": settings["seed"],
@@ -81,6 +86,13 @@ def run(ctx):
         "fit_seconds": round(seconds, 1),
         "median": {p: float(v) for p, v in zip(params, np.median(samples, axis=0))},
     }
+
+
+def spectres_stellar(mg, wave):
+    """The stellar model on ``wave`` (bagpipes' frame), resampled as bagpipes does."""
+    import spectres
+    zp1 = 1.0 + float(mg.model_comp["redshift"])
+    return spectres.spectres(wave, mg.wavelengths * zp1, mg.spectrum_full, fill=0)
 
 
 def plot_fit(fit, settings, path):
@@ -125,6 +137,10 @@ def plot_fit(fit, settings, path):
             wave = sedfit.from_model(wave_fit, settings)           # vacuum, for the axes
             flux, err = galaxy.spectrum[:, 1], galaxy.spectrum[:, 2]
             model = mg.spectrum[:, 1] / fm.calib.model
+            stellar = None
+            if "lines" in fm.model_components:
+                # the stellar part alone: the model without the lines' profile
+                stellar = spectres_stellar(mg, galaxy.spectrum[:, 0]) / fm.calib.model
             ax = axes[1]
             # break the lines across masked stretches
             gaps = np.nonzero(np.diff(wave) > 3 * np.median(np.diff(wave)))[0] + 1
@@ -134,6 +150,9 @@ def plot_fit(fit, settings, path):
             ax.plot(bw, bf, "o", color="k", ms=2.5, label="50 A inverse-variance bins")
             ax.plot(np.insert(wave, gaps, np.nan), np.insert(model, gaps, np.nan), color="C3",
                     lw=0.8, label="model / calib")
+            if stellar is not None:
+                ax.plot(np.insert(wave, gaps, np.nan), np.insert(stellar, gaps, np.nan), color="C0",
+                        lw=0.6, label="stellar part")
             good = np.isfinite(bf)
             lo, hi = np.min(bf[good]), np.max(bf[good])
             ax.set_ylim(lo - 0.5 * (hi - lo), hi + 0.5 * (hi - lo))

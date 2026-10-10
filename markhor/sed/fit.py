@@ -63,6 +63,9 @@ PHOT_COLUMNS = ["mag_final", "mag_final_err"]
 FLUX_PHOT_COLUMNS = ["fnu_final_ujy", "fnu_final_ujy_err"]
 # bagpipes.photometry -> the phot_bagpipes.csv columns it fits
 PHOTOMETRY_COLUMNS = OrderedDict([("mag", PHOT_COLUMNS), ("flux", FLUX_PHOT_COLUMNS)])
+# With bagpipes.lines_in_sed the lines are in the model, so the photometry is not
+# line-corrected (phot_correct: peg only).
+NOLINE_PHOT_COLUMNS = ["fnu_noline_ujy", "fnu_noline_ujy_err"]
 UJY_CGS = 1e-29               # erg/s/cm2/Hz per uJy
 MODEL_FRAME = "air_rest"      # bagpipes' grids: air above 2000 A rest, x (1 + z)
 LOW_SNR_WARN = 2.0            # flux mode: bands below this S/N are reported
@@ -128,8 +131,24 @@ def photometry_mode(value):
     return mode
 
 
-def settings_from_config(cfg, photometry_csv, spectrum_fits=None):
-    """Everything that defines the fitted data (the fit_settings.json inputs block)."""
+def lines_in_sed(cfg):
+    """True when bagpipes.lines_in_sed.enabled (markhor.sed.elines)."""
+    block = cfg.bagpipes.get("lines_in_sed")
+    return bool(block and block.get("enabled"))
+
+
+def read_linefit_summary(path):
+    with open(str(path)) as fh:
+        return json.load(fh)
+
+
+def settings_from_config(cfg, photometry_csv, spectrum_fits=None, linefit_summary=None):
+    """Everything that defines the fitted data (the fit_settings.json inputs block).
+
+    With bagpipes.lines_in_sed, ``linefit_summary`` (linefit_summary.json) chooses the lines
+    the model carries: those on the fitted spectrum are unmasked, and the photometry is
+    the peg-only fnu_noline_ujy.
+    """
     bp = cfg.bagpipes
     cube_medium = cfg.muse.wave_medium
     bands = cfg.sed_band_keys
@@ -160,6 +179,20 @@ def settings_from_config(cfg, photometry_csv, spectrum_fits=None):
     s["sampler"] = "multinest"
     s["calib_order"] = int(bp.calib.order) if spectrum_fits is not None else None
     s["model_frame"] = MODEL_FRAME
+    if lines_in_sed(cfg):
+        from markhor.sed import elines
+        if spectrum_fits is None:
+            raise ValueError("bagpipes.lines_in_sed needs a fitted spectrum (bagpipes.use_spectrum)")
+        if mode != "flux":
+            raise ValueError("bagpipes.lines_in_sed needs bagpipes.photometry: flux")
+        if linefit_summary is None:
+            raise ValueError("bagpipes.lines_in_sed needs linefit_summary.json")
+        summary = read_linefit_summary(linefit_summary)
+        spec_lines, phot_lines = elines.plan(summary, s["wave_range"], float(cfg.lines.edge_margin))
+        s["photometry_columns"] = list(NOLINE_PHOT_COLUMNS)
+        s["mask_lines"] = [n for n in lines.LINES if n not in spec_lines]
+        s["lines_in_sed"] = OrderedDict([("linefit_summary", str(linefit_summary)),
+                                         ("spec_lines", spec_lines), ("phot_lines", phot_lines)])
     return s
 
 
@@ -195,8 +228,9 @@ def calib_instructions(calib_cfg):
     return c
 
 
-def fit_instructions_from_config(cfg, use_spectrum=None):
-    """cfg.bagpipes.fit_instructions with ranges as tuples, plus redshift and calib.
+def fit_instructions_from_config(cfg, use_spectrum=None, settings=None):
+    """cfg.bagpipes.fit_instructions with ranges as tuples, plus redshift and calib, and the
+    ``lines`` component when ``settings`` has a lines_in_sed block (markhor.sed.elines).
 
     Plain dicts only: bagpipes stores str(fit_instructions) in the .h5 and eval()s it back.
     """
@@ -208,6 +242,14 @@ def fit_instructions_from_config(cfg, use_spectrum=None):
         fi["calib"] = calib_instructions(bp.calib.to_dict())
     else:
         fi.pop("calib", None)
+    block = (settings or {}).get("lines_in_sed")
+    if block:
+        from markhor.sed import elines
+        lcfg = bp.lines_in_sed
+        fi[elines.COMPONENT] = elines.instructions(
+            read_linefit_summary(block["linefit_summary"]), block["spec_lines"], block["phot_lines"],
+            cfg.lines.sigma_v_bounds, cfg.lines.dz_bound, nsigma=lcfg.flux_prior_nsigma,
+            factor_hi=lcfg.flux_prior_factor, phot_only_frac=lcfg.phot_only_frac)
     return fi
 
 
@@ -378,12 +420,8 @@ def spectrum_masks(wave_vac, flux, err, settings):
     return out
 
 
-def load_spectrum(settings):
-    """(spectrum (n, 3) [model-frame A, f_lambda, error], {mask: n pixels it drops}).
-
-    The masks are applied on the vacuum grid; the kept wavelengths are then moved to the
-    frame bagpipes' models are in (``to_model``).
-    """
+def _prepared_spectrum(settings):
+    """(vacuum wavelengths, flux, scaled error, {mask: pixels}, drop) on the full grid."""
     wave, flux, err = read_spectrum(settings["spectrum_fits"])
     medium = settings["spectrum_medium"]
     if medium not in ("air", "vacuum"):
@@ -394,6 +432,27 @@ def load_spectrum(settings):
     drop = np.zeros(wave.shape, dtype=bool)
     for m in masks.values():
         drop |= m
+    return wave_vac, flux, err, masks, drop
+
+
+def spectrum_pixel_edges(settings):
+    """(model-frame wavelengths, lo edges, hi edges) of the fitted pixels: the edges of the
+    full grid (midpoints), so a pixel next to a masked stretch keeps its true width."""
+    from markhor.sed.elines import midpoint_edges
+    wave_vac, _, _, _, drop = _prepared_spectrum(settings)
+    lo, hi = midpoint_edges(wave_vac)
+    keep = ~drop
+    return (to_model(wave_vac[keep], settings), to_model(lo[keep], settings),
+            to_model(hi[keep], settings))
+
+
+def load_spectrum(settings):
+    """(spectrum (n, 3) [model-frame A, f_lambda, error], {mask: n pixels it drops}).
+
+    The masks are applied on the vacuum grid; the kept wavelengths are then moved to the
+    frame bagpipes' models are in (``to_model``).
+    """
+    wave_vac, flux, err, masks, drop = _prepared_spectrum(settings)
     spec = np.column_stack([to_model(wave_vac, settings), flux, err])[~drop]
     if spec.shape[0] < 2:
         raise ValueError("{}: only {} spectrum pixels survive the masks".format(
@@ -443,6 +502,8 @@ def input_fingerprints(settings):
     if settings.get("spectrum_fits"):
         out["spectrum_fits"] = fingerprint(settings["spectrum_fits"])
     out["filter_curves"] = [fingerprint(p) for p in settings["filter_curves"]]
+    if settings.get("lines_in_sed"):
+        out["linefit_summary"] = fingerprint(settings["lines_in_sed"]["linefit_summary"])
     return out
 
 
@@ -451,7 +512,7 @@ def changed_inputs(settings):
     rec = settings.get("inputs") or {}
     now = input_fingerprints(settings)
     changed = []
-    for key in ("photometry_csv", "spectrum_fits"):
+    for key in ("photometry_csv", "spectrum_fits", "linefit_summary"):
         if key in rec and rec[key].get("sha1") != now.get(key, {}).get("sha1"):
             changed.append(rec[key]["path"])
     for a, b in zip(rec.get("filter_curves", []), now["filter_curves"]):
@@ -516,6 +577,13 @@ def seeded_multinest(seed):
         yield
     finally:
         module.pmn = pmn
+
+
+def line_patch(settings):
+    """markhor.sed.elines.LinePatch for this fit when it models lines, else a no-op."""
+    from markhor.sed import elines
+    spectra = [spectrum_pixel_edges(settings)] if settings.get("lines_in_sed") else []
+    return elines.maybe_patch(settings["fit_instructions"], spectra)
 
 
 def make_galaxy(settings, spectrum, photometry):

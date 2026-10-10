@@ -21,6 +21,12 @@ sample the draw's calibration came from (sed_products/stellar_absorption.npz, ro
 calib_index; markhor.sed.absorption). Both are on the calibrated flux scale. ``none`` leaves
 the lines as fitted. Without a fitted spectrum there is no such product and nothing is added.
 
+calib_lines.source bagpipes takes the lines fitted inside bagpipes instead
+(bagpipes.lines_in_sed, sed_products/sed_lines.npz; ``run_bagpipes``): each draw is one
+posterior sample, whose fluxes are calibrated already and were fitted on top of its stellar
+continuum, so chain_index == calib_index, flux_raw = flux / calib, and nothing is added
+for stellar absorption (balmer_absorption 'joint').
+
 line_posteriors.npz holds the products.md keys ``lines``, ``flux`` (n, n_line) calibrated
 erg/s/cm2 (absorption-corrected) and ``loglum`` (n, n_line) log10 erg/s (nan where the flux
 is not positive), plus:
@@ -28,7 +34,8 @@ is not positive), plus:
     calib         (n, n_line) the calibration factors applied
     flux_uncorrected (n, n_line) flux_raw x calib, before the absorption correction
     flux_absorption  (n, n_line) the stellar absorption added (0 for non-Balmer lines)
-    balmer_absorption  str, the method used (sed | none)
+    balmer_absorption  str, the method used (sed | none | joint)
+    source        str, calib_lines.source (linefit | bagpipes)
     chain_index   (n,) row of linefit/chain.npz samples used by each draw
     calib_index   (n,) row of sed_products/calib_samples.npz coefs used by each draw
     n_chain, n_calib, seed
@@ -149,7 +156,122 @@ def _tied_to(chain, lines):
     return [str(tied[name][0]) if name in tied else "" for name in lines]
 
 
+def bagpipes_draws(sed_lines, coefs, domain, wave_vac, n_draws, seed, frame=None):
+    """Draws from the lines fitted inside bagpipes (sed_lines.npz, calibrated already).
+
+    Each draw takes one posterior sample (uniform, with replacement); its line fluxes and
+    its calibration belong together, so chain_index == calib_index. ``flux_raw`` is the
+    flux on the uncalibrated spectrum's scale (flux / calib).
+    """
+    flux = np.asarray(sed_lines["flux"], dtype=float)
+    if flux.shape[0] != coefs.shape[0]:
+        raise ValueError("sed_lines.npz has {} samples, calib_samples.npz {}: rerun "
+                         "sed_products".format(flux.shape[0], coefs.shape[0]))
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, flux.shape[0], size=n_draws)
+    calib = calib_factor(coefs[idx], domain, wave_vac, **(frame or {}))
+    f = flux[idx]
+    return {"flux": f, "flux_raw": f / calib, "calib": calib, "chain_index": idx, "calib_index": idx}
+
+
 def run(ctx):
+    source = str(ctx.cfg.calib_lines.get("source") or "linefit")
+    if source == "bagpipes":
+        return run_bagpipes(ctx)
+    if source != "linefit":
+        raise ValueError("calib_lines.source must be linefit or bagpipes (got {!r})".format(source))
+    return run_linefit(ctx)
+
+
+def _write(ctx, lines, draws, wave_obs, wave_vac, tied_to, outside, ew_abs, method, n_chain,
+           n_calib, seed, domain):
+    """line_fluxes.csv and line_posteriors.npz; returns the summary table."""
+    cfg = ctx.cfg
+    lum = flux_to_luminosity(ctx.cosmo, cfg.z, draws["flux"])
+    loglum = log_luminosity(lum)
+    table = summary_table(lines, draws, lum, wave_obs, wave_vac, tied_to, outside, ew_abs)
+    table.to_csv(str(ctx.product("table")), index=False)
+    np.savez(str(ctx.product("posteriors")),
+             lines=np.array(lines), flux=draws["flux"], loglum=loglum,
+             flux_raw=draws["flux_raw"], calib=draws["calib"],
+             flux_uncorrected=draws["flux_uncorrected"], flux_absorption=draws["flux_absorption"],
+             balmer_absorption=np.array(method),
+             chain_index=draws["chain_index"], calib_index=draws["calib_index"],
+             n_chain=n_chain, n_calib=n_calib, seed=seed,
+             tied_to=np.array(tied_to), wave_obs_vac=wave_vac, domain=np.asarray(domain),
+             cosmology=np.array(str(cfg.cosmology)), **_source(cfg, np.array))
+    for row in table.itertuples():
+        ctx.log.info("%-11s calib %.4f  F = %.4e (%.4e-%.4e)  log L = %.3f (%.3f-%.3f)  S/N %.1f",
+                     row.line, row.calib_p50, row.flux_p50, row.flux_p16, row.flux_p84,
+                     row.loglum_p50, row.loglum_p16, row.loglum_p84, row.snr)
+    return table
+
+
+def _record(ctx, table, method, ew_abs, n_draws, seed, n_chain, coefs, domain, outside):
+    cfg = ctx.cfg
+    return dict(_source(cfg, str), **{
+        "balmer_absorption": method,
+        "ew_abs_rest": {k: list(v) for k, v in ew_abs.items()},
+        "n_draws": n_draws, "seed": seed,
+        "n_chain": int(n_chain), "n_calib": int(coefs.shape[0]),
+        "calib_order": int(coefs.shape[1] - 1),
+        "domain": [float(domain[0]), float(domain[1])],
+        "cosmology": str(cfg.cosmology),
+        "extrapolated": outside,
+        "lines": {r.line: {"calib_p50": r.calib_p50, "flux_p50": r.flux_p50,
+                           "loglum": [r.loglum_p16, r.loglum_p50, r.loglum_p84],
+                           "snr": r.snr} for r in table.itertuples()},
+    })
+
+
+def _source(cfg, wrap):
+    """{"source": ...} for calib_lines.source bagpipes; nothing for linefit (the products
+    stay as they were before the option existed)."""
+    source = str(cfg.calib_lines.get("source") or "linefit")
+    return {"source": wrap(source)} if source != "linefit" else {}
+
+
+def run_bagpipes(ctx):
+    """calib_lines.source bagpipes: the lines fitted inside bagpipes (bagpipes.lines_in_sed).
+
+    Only the lines on the fitted spectrum are kept (a photometry-only line is its linefit
+    prior). They are calibrated and fitted on the stellar continuum already, so no stellar
+    absorption is added (balmer_absorption 'joint').
+    """
+    cfg = ctx.cfg
+    z = cfg.z
+    path = ctx.optional("sed_products", "lines")
+    if path is None:
+        raise RuntimeError("calib_lines.source bagpipes needs sed_products/sed_lines.npz: enable "
+                           "bagpipes.lines_in_sed and rerun sed_fit and sed_products")
+    with np.load(str(path), allow_pickle=False) as d:
+        sl = {k: d[k] for k in d.files}
+    keep = np.asarray(sl["spec"], dtype=bool)
+    lines = [str(x) for x in np.asarray(sl["lines"])[keep]]
+    sl["flux"] = np.asarray(sl["flux"], dtype=float)[:, keep]
+    dropped = [str(x) for x in np.asarray(sl["lines"])[~keep]]
+    if dropped:
+        ctx.log.info("photometry-only lines left out (no fitted pixel constrains them): %s",
+                     ", ".join(dropped))
+    coefs, domain_fit, frame = load_calib(ctx.require("sed_products", "calib"))
+    domain = domain_vac(domain_fit, frame)
+    seed = int(cfg.calib_lines.seed)
+    n_draws = int(cfg.calib_lines.n_draws)
+    wave_vac = np.array([observed_wavelength(n, z, "vacuum") for n in lines])
+    wave_obs = np.array([observed_wavelength(n, z, cfg.muse.wave_medium) for n in lines])
+    outside = [n for n, w in zip(lines, wave_vac)
+               if coefs.shape[1] > 1 and not domain[0] <= w <= domain[1]]
+    draws = bagpipes_draws(sl, coefs, domain_fit, wave_vac, n_draws, seed, frame=frame)
+    draws["flux_uncorrected"] = draws["flux"]
+    draws["flux_absorption"] = np.zeros_like(draws["flux"])
+    tied_to = [str(x) for x in np.asarray(sl["tied_to"])[keep]]
+    method = "joint"
+    table = _write(ctx, lines, draws, wave_obs, wave_vac, tied_to, outside, {}, method,
+                   sl["flux"].shape[0], coefs.shape[0], seed, domain)
+    return _record(ctx, table, method, {}, n_draws, seed, sl["flux"].shape[0], coefs, domain, outside)
+
+
+def run_linefit(ctx):
     cfg = ctx.cfg
     z = cfg.z
     with np.load(str(ctx.require("linefit", "chain")), allow_pickle=False) as d:
@@ -197,36 +319,8 @@ def run(ctx):
                 ctx.log.info("%-7s + stellar absorption: EW_rest %.2f (%.2f-%.2f) A", name, p50, p16, p84)
     if "flux_absorption" not in draws:
         draws["flux_absorption"] = np.zeros_like(draws["flux"])
-    lum = flux_to_luminosity(ctx.cosmo, z, draws["flux"])
-    loglum = log_luminosity(lum)
     tied_to = _tied_to(chain, lines)
-    table = summary_table(lines, draws, lum, wave_obs, wave_vac, tied_to, outside, ew_abs)
-    table.to_csv(str(ctx.product("table")), index=False)
-
-    np.savez(str(ctx.product("posteriors")),
-             lines=np.array(lines), flux=draws["flux"], loglum=loglum,
-             flux_raw=draws["flux_raw"], calib=draws["calib"],
-             flux_uncorrected=draws["flux_uncorrected"], flux_absorption=draws["flux_absorption"],
-             balmer_absorption=np.array(method),
-             chain_index=draws["chain_index"], calib_index=draws["calib_index"],
-             n_chain=line_flux.shape[0], n_calib=coefs.shape[0], seed=seed,
-             tied_to=np.array(tied_to), wave_obs_vac=wave_vac, domain=np.asarray(domain),
-             cosmology=np.array(str(cfg.cosmology)))
-
-    for row in table.itertuples():
-        ctx.log.info("%-11s calib %.4f  F = %.4e (%.4e-%.4e)  log L = %.3f (%.3f-%.3f)  S/N %.1f",
-                     row.line, row.calib_p50, row.flux_p50, row.flux_p16, row.flux_p84,
-                     row.loglum_p50, row.loglum_p16, row.loglum_p84, row.snr)
-    return {
-        "balmer_absorption": method,
-        "ew_abs_rest": {k: list(v) for k, v in ew_abs.items()},
-        "n_draws": n_draws, "seed": seed,
-        "n_chain": int(line_flux.shape[0]), "n_calib": int(coefs.shape[0]),
-        "calib_order": int(coefs.shape[1] - 1),
-        "domain": [float(domain[0]), float(domain[1])],
-        "cosmology": str(cfg.cosmology),
-        "extrapolated": outside,
-        "lines": {r.line: {"calib_p50": r.calib_p50, "flux_p50": r.flux_p50,
-                           "loglum": [r.loglum_p16, r.loglum_p50, r.loglum_p84],
-                           "snr": r.snr} for r in table.itertuples()},
-    }
+    table = _write(ctx, lines, draws, wave_obs, wave_vac, tied_to, outside, ew_abs, method,
+                   line_flux.shape[0], coefs.shape[0], seed, domain)
+    return _record(ctx, table, method, ew_abs, n_draws, seed, line_flux.shape[0], coefs, domain,
+                   outside)

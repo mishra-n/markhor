@@ -34,9 +34,9 @@ STAGES = OrderedDict((s.name, s) for s in [
           "SExtractor-segment photometry in every band, dereddened",
           ["imaging.py", "filters.py", "catalog.py"]),
     Stage("spectrum", "fitting", ["astrometry"],
-          ["target", "paths", "muse", "segmap", "spectrum", "cosmology"],
-          "segment-summed MUSE spectrum, annulus contamination subtracted",
-          ["extract.py", "imaging.py"]),
+          ["target", "paths", "muse", "segmap", "spectrum", "cosmology", "hst_segmap"],
+          "segment-summed MUSE spectrum, annulus contamination subtracted (or the HST forward model)",
+          ["extract.py", "imaging.py", "fwdmodel.py", "fsf.py"]),
     Stage("linefit", "fitting", ["spectrum"],
           ["target.z", "muse", "lines"],
           "emission-line MCMC fit, EWs", ["lines.py"]),
@@ -45,13 +45,15 @@ STAGES = OrderedDict((s.name, s) for s in [
            "photometry.peg"],
           "emission-line correction, template peg check, F814W peg",
           ["photometry.py", "peg_check.py", "filters.py"]),
-    Stage("sed_fit", "bagpipes", ["phot_correct", "spectrum"],
-          ["target", "bands", "muse", "lines.sky_lines",
+    Stage("sed_fit", "bagpipes", ["phot_correct", "spectrum", "linefit"],
+          ["target", "bands", "muse", "lines.sky_lines", "lines.edge_margin",
+           "lines.sigma_v_bounds", "lines.dz_bound", "bagpipes.lines_in_sed",
            "bagpipes.use_spectrum", "bagpipes.wave_range", "bagpipes.err_scale",
            "bagpipes.mask_half_width", "bagpipes.sky_half_width", "bagpipes.n_live",
            "bagpipes.seed", "bagpipes.calib", "bagpipes.fit_instructions", "bagpipes.photometry",
            "bagpipes.phot_err_floor"],
-          "bagpipes fit to photometry + MUSE spectrum", ["sed/*.py", "lines.py", "filters.py"]),
+          "bagpipes fit to photometry + MUSE spectrum (+ emission lines with bagpipes.lines_in_sed)",
+          ["sed/*.py", "lines.py", "filters.py"]),
     Stage("sed_products", "bagpipes", ["sed_fit", "linefit"],
           ["cosmology", "bagpipes.sfr_timescale_myr", "bagpipes.bin_width", "bagpipes.n_posterior",
            "muse.notch"],
@@ -140,6 +142,10 @@ def external_inputs(name, cfg, settings):
         out = images + [cfg.segmap.file] + ([allspec] if cfg.reddening.source == "catalog" else [])
     elif name == "spectrum":
         out = [cfg.muse.cube, cfg.segmap.file]
+        if cfg.spectrum.extraction == "fwdmodel":
+            import os
+            fsf = os.path.join(str(settings.output_root), field_run_name(cfg.target.field), "fsf", "fsf.json")
+            out += [cfg.hst_segmap.file, fsf] + [b.image for b in bands if b.key == "F814W_HST"]
     elif name == "phot_correct":
         out = curves
     elif name == "sed_fit":

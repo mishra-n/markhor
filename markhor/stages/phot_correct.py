@@ -13,6 +13,9 @@ with flux <= 0 (whose magnitudes are nan) keeps a flux +- error for bagpipes.pho
     fnu_corr_ujy  = fnu_dered_ujy 10^(-0.4 emline_corr); the error scales the same way,
                     plus |fnu_corr_ujy| 0.4 ln10 emline_corr_err in quadrature
     fnu_final_ujy = fnu_corr_ujy 10^(-0.4 peg_offset); the error scales the same way
+    fnu_noline_ujy = fnu_dered_ujy 10^(-0.4 peg_offset): the peg without the line correction,
+                    for bagpipes.lines_in_sed (the peg offset is still measured on the
+                    line-corrected magnitudes: it is an aperture correction)
 
 For a positive flux, -2.5 log10(fnu_final_ujy) + 23.9 = mag_final and the relative
 errors match. The peg offset itself still comes from the via and reference magnitudes;
@@ -234,6 +237,11 @@ def run(ctx):
                             offset_err)
         table["fnu_final_ujy"] = f
         table["fnu_final_ujy_err"] = e
+        # the peg alone, for a model that carries the lines (bagpipes.lines_in_sed)
+        f, e = correct_flux(table["fnu_dered_ujy"].values, table["fnu_dered_ujy_err"].values, offset,
+                            offset_err)
+        table["fnu_noline_ujy"] = f
+        table["fnu_noline_ujy_err"] = e
         for band, fb, eb in zip(table["band"], f, e):
             ctx.log.info("%-11s f_nu final %.4g +- %.4g uJy (S/N %.1f)", band, fb, eb,
                          fb / eb if eb > 0 else np.nan)

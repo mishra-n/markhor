@@ -52,6 +52,15 @@ segmap:
   # reference frame) | reference (already in that frame).
   aperture_frame: muse
 
+# The galaxy's HST F814W segment(s) (markhor/hstseg.py), written by `markhor sample hst-segments
+# --apply` from the human-reviewed samples/<sample>_hst_segments.csv: the SExtractor map of
+# `markhor field hst-seg` and the segment numbers that together are the galaxy. Used by the
+# forward-modelled extraction (spectrum.method: fwdmodel).
+hst_segmap:
+  file: null
+  seg_ids: []
+  action: null            # accept | merge (as reviewed)
+
 # One entry per image. Keys:
 #   key            unique band id used everywhere (e.g. g, F814W_HST)
 #   label          stamp title (LaTeX allowed)
@@ -125,8 +134,13 @@ photometry:
       compare_curves: {}  # free-form: band -> pyobs filter name, reported as a filter-curve systematic
 
 spectrum:
-  extraction: segmap      # segmap | circle
+  # segmap | circle | fwdmodel (HST templates x the field's FSF fitted to every layer, MUSE-Wide /
+  # MUSE HUDF style; markhor/fwdmodel.py: needs hst_segmap, `markhor field fsf` and `field hst-seg`)
+  extraction: segmap
   aperture_kpc: null      # radius for extraction: circle
+  fwdmodel:
+    radius_arcsec: 4.0    # half side of the fitted box around the target
+    margin_arcsec: 2.0    # sources this far outside the box still enter (their FSF wings)
   # Local background, subtracted as n_gal x its mean per wavelength (markhor/extract.py):
   #   masked: MUSE HUDF style -- valid spaxels within bkg_radius_arcsec of the target, outside
   #           every segment grown by bkg_gap_arcsec (~ the MUSE PSF) and outside continuum
@@ -214,6 +228,16 @@ bagpipes:
       type: white_scaled
       scaling: [1.0, 10.0]
       scaling_prior: log_10
+  # Emission lines fitted inside bagpipes with the SED (markhor/sed/elines.py): Gaussians of one
+  # shared sigma_v and dz (lines.sigma_v_bounds, lines.dz_bound) for linefit's lines, added to
+  # the model spectrum and photometry. Lines on the fitted spectrum are unmasked; fixed doublet
+  # ratios (lines.FIXED_DOUBLETS) are tied, OII/SII ratios and Balmer lines are free. Needs
+  # photometry: flux, and fits phot_correct's peg-only fnu_noline_ujy.
+  lines_in_sed:
+    enabled: false
+    flux_prior_nsigma: [5.0, 20.0]  # uniform flux prior [-a s, factor x max(F, 0) + b s], F +- s from linefit
+    flux_prior_factor: 3.0
+    phot_only_frac: 0.1   # linefit lines outside wave_range: Gaussian prior F +- (s (+) frac F), photometry only
   sfr_timescale_myr: 100
   bin_width: 300.0        # Angstrom; binned spectrum drawn in the SED panel
   n_posterior: 1000000    # >= chain length keeps every sample (deterministic products)
@@ -225,6 +249,10 @@ calib_lines:
   # from the bagpipes posterior sample of its calibration (sed_products/stellar_absorption.npz,
   # markhor.sed.absorption) | none
   balmer_absorption: sed
+  # linefit: linefit's chain x the calibration posterior (above). bagpipes: the lines fitted
+  # inside bagpipes (bagpipes.lines_in_sed; sed_products/sed_lines.npz), already calibrated and
+  # fitted on top of the stellar continuum, so balmer_absorption does not apply.
+  source: linefit
 
 sfr:
   recipe: auto            # auto (the first fitted of Halpha, Hbeta, Hgamma, Hdelta) | halpha | hbeta | hgamma | hdelta

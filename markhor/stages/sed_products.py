@@ -18,11 +18,17 @@ CALIB_TOLERANCE = 1e-9
 
 
 def run(ctx):
+    settings = sedfit.read_settings(ctx.require("sed_fit", "settings"))
+    # a fit with a ``lines`` component is evaluated with the same runtime patch it was fitted with
+    with sedfit.line_patch(settings):
+        return _run(ctx, settings)
+
+
+def _run(ctx, settings):
     cfg = ctx.cfg
     bp = cfg.bagpipes
     log = ctx.log
 
-    settings = sedfit.read_settings(ctx.require("sed_fit", "settings"))
     posterior = ctx.require("sed_fit", "posterior")
     if settings["name"] != cfg.name:
         raise RuntimeError("fit_settings.json is for '{}', not '{}'".format(settings["name"], cfg.name))
@@ -85,13 +91,16 @@ def run(ctx):
     panel["best_index"] = np.asarray(best)
     np.savez(str(ctx.product("panel")), **panel)
     np.savez(str(ctx.product("posteriors")), **prod.npz_arrays(arrays, meta))
+    extra = {}
+    if "lines" in fit.fit_instructions:
+        extra["lines"] = sed_lines(ctx, fit, order, arrays["chain_index"])
     ctx.write_json("summary", summary)
 
     for key in ("logmstar", "logsfr", "av", "l_bol"):
         p = summary[key]
         if p:
             log.info("%-9s %.4g (+%.3g / -%.3g)", key, p["p50"], p["p84"] - p["p50"], p["p50"] - p["p16"])
-    return {
+    return dict({
         "n_samples": n,
         "chain_length": meta["chain_length"],
         "best_index": best,
@@ -101,7 +110,25 @@ def run(ctx):
         "calib_max_abs_diff": calib_err,
         "cosmology_dl2_ratio": float(cosmo_ratio),
         "stellar_absorption": absorption,
-    }
+    }, **extra)
+
+
+def sed_lines(ctx, fit, order, chain_index):
+    """sed_lines.npz: per posterior sample (chain order, as calib_samples.npz), the fluxes
+    of the lines fitted inside bagpipes (markhor.sed.elines). Returns the median fluxes."""
+    from markhor.sed import elines
+    out = elines.posterior_lines(fit, order)
+    np.savez(str(ctx.product("lines")), chain_index=np.asarray(chain_index), **out)
+    rec = {}
+    for j, name in enumerate(out["lines"]):
+        p16, p50, p84 = np.percentile(out["flux"][:, j], [16, 50, 84])
+        rec[str(name)] = [float(p16), float(p50), float(p84)]
+        ctx.log.info("%-11s F = %.4e (%.4e-%.4e)%s", name, p50, p16, p84,
+                     "" if out["spec"][j] else "  [photometry only]")
+    sv = np.percentile(out["sigma_v"], [16, 50, 84])
+    ctx.log.info("lines: sigma_v %.1f (%.1f-%.1f) km/s", sv[1], sv[0], sv[2])
+    return {"flux": rec, "sigma_v": [float(v) for v in sv],
+            "phot_only": [str(n) for n, sp in zip(out["lines"], out["spec"]) if not sp]}
 
 
 def stellar_absorption(ctx, fit, spectrum_full, settings, chain_index, z):
