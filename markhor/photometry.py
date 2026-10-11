@@ -148,8 +148,31 @@ def cutout_bounds(wcs, shape, ra, dec, size_arcsec):
     return x0, x1, y0, y1
 
 
+def place_model(model, origin, bounds):
+    """``model`` (whose lower-left pixel is ``origin`` = (x, y) in the full image) on the
+    cutout ``bounds`` = (x0, x1, y0, y1); zero outside it."""
+    x0, x1, y0, y1 = bounds
+    out = np.zeros((y1 - y0, x1 - x0))
+    ox, oy = int(origin[0]), int(origin[1])
+    ny, nx = model.shape
+    ax0, ax1 = max(x0, ox), min(x1, ox + nx)
+    ay0, ay1 = max(y0, oy), min(y1, oy + ny)
+    if ax1 > ax0 and ay1 > ay0:
+        out[ay0 - y0:ay1 - y0, ax0 - x0:ax1 - x0] = np.nan_to_num(model[ay0 - oy:ay1 - oy, ax0 - ox:ax1 - ox])
+    return out
+
+
+def _background(cut, bkg_mask, data, clip_sigma, bkg_seed, notes):
+    bkg_pix = cut[bkg_mask]
+    if bkg_pix.size > MIN_BKG_PIX:
+        return bkg_stats(bkg_pix, clip_sigma, seed=bkg_seed)
+    notes.append("background from the whole image")
+    return bkg_stats(data, clip_sigma, seed=bkg_seed)
+
+
 def segment_photometry(data, header, wcs, seg_data, seg_wcs, seg_id, ra, dec, size_arcsec,
-                       flux_method, mag_method, zp=None, clip_sigma=2.5, bkg_seed=BKG_SEED):
+                       flux_method, mag_method, zp=None, clip_sigma=2.5, bkg_seed=BKG_SEED,
+                       qso=None, local_bkg_arcsec=None):
     """Background-subtracted segment photometry of one band.
 
     ``wcs`` places this band on the segmentation map's sky frame (pass the
@@ -159,36 +182,145 @@ def segment_photometry(data, header, wcs, seg_data, seg_wcs, seg_id, ra, dec, si
     ``flux_err`` and the magnitude are nan when the flux is <= 0; ``fnu_ujy`` and
     ``fnu_ujy_err`` (count_rate_to_fnu) are the signed flux and an error that is defined
     for any sign of the flux.
+
+    ``qso`` = {"models": [model, variant, ...], "origin": (x, y)} (markhor.groundpsf /
+    markhor.hstpsf) subtracts the quasar's PSF model first; the spread of the fluxes with the
+    PSF variants (rms about the model's) is added to the error, and ``qso_flux`` is how much the
+    subtraction lowered the flux. ``local_bkg_arcsec`` = (r_in, r_out) takes the background from
+    the segmentation-background pixels in that annulus around (ra, dec) instead of the whole
+    cutout (a residual halo is not flat over the cutout); the error of its median is added.
     """
     x0, x1, y0, y1 = cutout_bounds(wcs, data.shape, ra, dec, size_arcsec)
-    cut = data[y0:y1, x0:x1]
+    raw = data[y0:y1, x0:x1]
     cut_wcs = wcs[y0:y1, x0:x1]
-    seg_cut = reproject_segmap(seg_data, seg_wcs, cut_wcs, cut.shape)
+    seg_cut = reproject_segmap(seg_data, seg_wcs, cut_wcs, raw.shape)
     notes = []
-    bkg_pix = cut[seg_cut == 0]
-    if bkg_pix.size > MIN_BKG_PIX:
-        med, std = bkg_stats(bkg_pix, clip_sigma, seed=bkg_seed)
-    else:
-        med, std = bkg_stats(data, clip_sigma, seed=bkg_seed)
-        notes.append("background from the whole image")
+    bkg_mask = seg_cut == 0
+    n_bkg_local = None
+    if local_bkg_arcsec is not None:
+        tx, ty = wcs.world_to_pixel_values(ra, dec)
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        rr = np.hypot(xx - float(tx), yy - float(ty)) * pixel_scale_arcsec(wcs)
+        local = bkg_mask & (rr >= local_bkg_arcsec[0]) & (rr <= local_bkg_arcsec[1]) & np.isfinite(raw)
+        if local.sum() > MIN_BKG_PIX:
+            bkg_mask = local
+            n_bkg_local = int(local.sum())
+            notes.append("local background {:g}-{:g}\"".format(*local_bkg_arcsec))
+        else:
+            notes.append("local background annulus too small: whole cutout")
     mask = seg_cut == seg_id
     npix = int(mask.sum())
     conv = count_rate_factor(header, flux_method)
+
+    def measure(cut):
+        m, sd = _background(cut, bkg_mask, data, clip_sigma, bkg_seed, [])
+        return float(np.nansum(cut[mask] - m) * conv), m, sd
+    qso_flux, qso_sys = np.nan, 0.0
+    if qso is not None:
+        placed = [place_model(m, qso["origin"], (x0, x1, y0, y1)) for m in qso["models"]]
+        raw = np.asarray(raw, dtype=float)
+        cut = raw - placed[0]
+        cr_raw, _, _ = measure(raw)
+        variants = [measure(raw - p)[0] for p in placed[1:]]
+        notes.append("quasar PSF subtracted")
+    else:
+        cut = raw
+    med, std = _background(cut, bkg_mask, data, clip_sigma, bkg_seed, notes)
     cr = float(np.nansum(cut[mask] - med) * conv)
+    if qso is not None:
+        qso_flux = cr_raw - cr
+        if variants:
+            qso_sys = float(np.sqrt(np.mean((np.asarray(variants) - cr) ** 2)))
     mag, info = ab_mag(cr, header, mag_method, zp)
+    # the background's median, when it comes from a local annulus, is uncertain too
+    bkg_err = 1.2533 * std / math.sqrt(n_bkg_local) * npix if n_bkg_local else 0.0
+    stat = std * conv * math.sqrt(npix) if (std > 0 and npix > 0) else np.nan
+    err_any = math.sqrt(stat ** 2 + (bkg_err * conv) ** 2 + qso_sys ** 2) if np.isfinite(stat) else np.nan
     if cr > 0 and std > 0 and npix > 0:
-        cr_err = std * conv * math.sqrt(npix)
+        cr_err = err_any
         mag_err = 2.5 / np.log(10.0) * cr_err / cr
     else:
         cr_err, mag_err = np.nan, np.nan
     # the same error for any sign of the flux (identical to cr_err when cr > 0)
-    cr_err_any = std * conv * math.sqrt(npix) if (std > 0 and npix > 0) else np.nan
+    cr_err_any = err_any
     fnu_factor = fnu_per_count_rate(header, mag_method, zp)
     return {"flux": cr, "flux_err": cr_err, "mag_ab": mag, "mag_ab_err": mag_err,
             "npix": npix, "bkg_per_pix": med, "bkg_std": std, "conv": conv,
             "note": "; ".join([info] + notes), "cut": cut, "cut_wcs": cut_wcs,
-            "mask": mask, "bkg_mask": seg_cut == 0, "bounds": (x0, x1, y0, y1),
-            "fnu_ujy": cr * fnu_factor, "fnu_ujy_err": cr_err_any * fnu_factor}
+            "mask": mask, "bkg_mask": bkg_mask, "bounds": (x0, x1, y0, y1),
+            "fnu_ujy": cr * fnu_factor, "fnu_ujy_err": cr_err_any * fnu_factor,
+            "qso_flux": qso_flux, "qso_sys": qso_sys, "qso_fnu_ujy": qso_flux * fnu_factor,
+            "qso_sys_ujy": qso_sys * fnu_factor, "qso_var": qso_sys, "fnu_per_cr": fnu_factor}
+
+
+def halo_null_test(data, wcs, seg_data, seg_wcs, res, qso, local_bkg_arcsec, clip_sigma=2.5,
+                   step_deg=15.0, max_overlap=0.05, min_apertures=6):
+    """Copies of the target's segment at the same distance from the quasar, rotated about it in
+    ``step_deg`` steps (wider where the segment would overlap its neighbour: the angle it
+    subtends, rounded up to divide 90 deg), measured on the quasar-subtracted image exactly as the target (local
+    background around each copy): their scatter is the subtraction's uncertainty at the
+    target's radius (residual halo and spike structure plus noise), their median its bias.
+    The copies rotated by 90, 180 and 270 deg sit where the target sits relative to a 4-fold
+    PSF (HST and Magellan spiders): on a spike if it is on one. Their mean and rms
+    (``sym_mean``, ``sym_rms``) catch a spike residual the other copies miss.
+    Copies off the image or more than ``max_overlap`` on other sources (the quasar's own
+    segment aside) are skipped. Count rates; None when fewer than ``min_apertures`` remain.
+    ``offsets``: (angle, dx, dy) of each copy kept, in the image's pixels."""
+    x0, _, y0, _ = res["bounds"]
+    ys, xs = np.nonzero(res["mask"])
+    if ys.size == 0:
+        return None
+    ys, xs = ys + y0, xs + x0
+    cx, cy = qso["centre"]
+    tx, ty = xs.mean(), ys.mean()
+    dx, dy = tx - cx, ty - cy
+    sep = math.hypot(dx, dy)
+    scale = pixel_scale_arcsec(wcs)
+    pad = int(math.ceil(local_bkg_arcsec[1] / scale)) + 2
+    reach = int(math.ceil(sep + max(np.abs(xs - tx).max(), np.abs(ys - ty).max()))) + pad
+    ny, nx = data.shape
+    bx0, bx1 = max(0, int(cx) - reach), min(nx, int(cx) + reach + 1)
+    by0, by1 = max(0, int(cy) - reach), min(ny, int(cy) + reach + 1)
+    bounds = (bx0, bx1, by0, by1)
+    sub = np.asarray(data[by0:by1, bx0:bx1], dtype=float) - place_model(qso["models"][0], qso["origin"], bounds)
+    seg = reproject_segmap(seg_data, seg_wcs, wcs[by0:by1, bx0:bx1], sub.shape)
+    qid = seg[int(round(cy)) - by0, int(round(cx)) - bx0] if (by0 <= cy < by1 and bx0 <= cx < bx1) else 0
+    free = (seg == 0) & np.isfinite(sub)
+    yy, xx = np.mgrid[by0:by1, bx0:bx1]
+    # copies must not overlap (overlapping copies share pixels and understate the scatter): the
+    # step is at least the angle the segment subtends, rounded up to divide 90 deg
+    r_seg = float(np.max(np.hypot(xs - tx, ys - ty))) + 1.0
+    min_step = math.degrees(2.0 * math.asin(min(1.0, r_seg / sep))) if sep > 0 else 180.0
+    step_deg = 90.0 / max(1, int(90.0 // max(step_deg, min_step)))
+    fluxes, sym, offsets = [], [], []
+    for ang in np.arange(step_deg, 360.0 - 0.5 * step_deg, step_deg):
+        c, s_ = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+        sx, sy = c * dx - s_ * dy - dx, s_ * dx + c * dy - dy
+        px = np.round(xs + sx).astype(int) - bx0
+        py = np.round(ys + sy).astype(int) - by0
+        if px.min() < 0 or py.min() < 0 or px.max() >= sub.shape[1] or py.max() >= sub.shape[0]:
+            continue
+        on = seg[py, px]
+        if np.mean((on != 0) & (on != qid)) > max_overlap:
+            continue
+        rr = np.hypot(xx - (tx + sx), yy - (ty + sy)) * scale
+        ring = free & (rr >= local_bkg_arcsec[0]) & (rr <= local_bkg_arcsec[1])
+        if ring.sum() <= MIN_BKG_PIX:
+            continue
+        med, _ = bkg_stats(sub[ring], clip_sigma)
+        fluxes.append(float(np.nansum(sub[py, px] - med)))
+        offsets.append((float(ang), int(round(sx)), int(round(sy))))
+        if abs((ang + 45.0) % 90.0 - 45.0) < 1.0:
+            sym.append(fluxes[-1])
+    if len(fluxes) < min_apertures:
+        return None
+    f = np.asarray(fluxes) * res["conv"]
+    fs = np.asarray(sym) * res["conv"]
+    return {"n": int(f.size), "median": float(np.median(f)),
+            "std": float(1.4826 * np.median(np.abs(f - np.median(f)))), "fluxes": f,
+            "n_sym": int(fs.size), "sym_mean": float(fs.mean()) if fs.size else np.nan,
+            "sym_rms": float(np.sqrt(np.mean(fs ** 2))) if fs.size else np.nan,
+            "offsets": offsets}
 
 
 # An EW-based line correction is replaced by the flux-based one when it is EW_CAP_FACTOR times

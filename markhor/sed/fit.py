@@ -142,6 +142,19 @@ def read_linefit_summary(path):
         return json.load(fh)
 
 
+def flagged_bands(photometry_csv):
+    """{band: qso_flag} of the photometry table's flagged bands (photometry.qso_subtraction);
+    empty when the table or the column does not exist."""
+    import csv
+    from pathlib import Path
+    if photometry_csv is None or not Path(str(photometry_csv)).is_file():
+        return {}
+    with open(str(photometry_csv)) as fh:
+        rows = list(csv.DictReader(fh))
+    return OrderedDict((r["band"].strip(), r["qso_flag"].strip()) for r in rows
+                       if (r.get("qso_flag") or "").strip() not in ("", "nan"))
+
+
 def settings_from_config(cfg, photometry_csv, spectrum_fits=None, linefit_summary=None):
     """Everything that defines the fitted data (the fit_settings.json inputs block).
 
@@ -152,11 +165,15 @@ def settings_from_config(cfg, photometry_csv, spectrum_fits=None, linefit_summar
     bp = cfg.bagpipes
     cube_medium = cfg.muse.wave_medium
     bands = cfg.sed_band_keys
+    dropped = flagged_bands(photometry_csv) if bp.get("drop_flagged_bands") else {}
+    bands = [b for b in bands if b not in dropped]
     mode = photometry_mode(bp.get("photometry"))
     s = OrderedDict()
     s["name"] = cfg.name
     s["z"] = cfg.z
     s["bands"] = list(bands)
+    if dropped:
+        s["dropped_bands"] = dropped
     s["band_labels"] = [cfg.band(k).label for k in bands]
     s["filter_curves"] = [cfg.band(k).filter_curve for k in bands]
     s["photometry_csv"] = str(photometry_csv)

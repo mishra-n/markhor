@@ -146,10 +146,24 @@ class CubeInfo(object):
         # what CTYPE3 claims; not trusted (the CUBS cubes say AWAV but are vacuum). The
         # medium used is muse.wave_medium, measured from the sky lines (markhor.skymedium).
         self.header_medium = {"AWAV": "air", "WAVE": "vacuum"}.get(ctype[:4])
+        # Optional model subtracted from DATA on read (read_block): markhor.qsosub.QsoModel
+        self.model = None
 
     @property
     def spatial_shape(self):
         return self.shape[1:]
+
+
+def read_block(dsec, info, k0, k1, y0=0, y1=None, x0=0, x1=None):
+    """DATA[k0:k1, y0:y1, x0:x1] as float64, raw cube units, minus ``info.model`` (the quasar
+    model of spectrum.qso_subtraction) where it is set."""
+    nw, ny, nx = info.shape
+    y1 = ny if y1 is None else y1
+    x1 = nx if x1 is None else x1
+    data = np.asarray(dsec[k0:k1, y0:y1, x0:x1], dtype=np.float64)
+    if getattr(info, "model", None) is not None:
+        data = data - info.model.block(k0, k1, y0, y1, x0, x1)
+    return data
 
 
 def pixel_scale_arcsec(wcs):
@@ -258,7 +272,7 @@ def continuum_image(info, n_planes=40, lo=6000.0, hi=8500.0):
     ks = ks[np.unique(np.linspace(0, ks.size - 1, max(1, int(n_planes))).astype(int))]
     with fits.open(info.path, memmap=False) as hdul:
         sec = hdul[info.data_ext].section
-        stack = np.stack([np.asarray(sec[int(k)], dtype=float) for k in ks])
+        stack = np.stack([read_block(sec, info, int(k), int(k) + 1)[0] for k in ks])
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         return np.nanmedian(stack, axis=0)
@@ -404,7 +418,7 @@ def extract_spectrum(info, galaxy_mask, clean_mask, subtract=True, extra_rows=()
         vsec = hdul[info.stat_ext].section
         for k0 in range(0, nw, step):
             k1 = min(nw, k0 + step)
-            data = np.asarray(dsec[k0:k1, y0:y1, :], dtype=np.float64)
+            data = read_block(dsec, info, k0, k1, y0, y1)
             var = np.asarray(vsec[k0:k1, y0:y1, :], dtype=np.float64)
             flux_sum[k0:k1] = np.sum(data[:, gal], axis=1)
             var_sum[k0:k1] = np.sum(var[:, gal], axis=1)
@@ -614,7 +628,7 @@ def empty_aperture_noise(info, galaxy_mask, segments, sources, valid, cx, cy, pi
         vsec = hdul[info.stat_ext].section
         for k0 in range(0, nw, step):
             k1 = min(nw, k0 + step)
-            data = np.asarray(dsec[k0:k1, y0:y1, :], dtype=np.float64)
+            data = read_block(dsec, info, k0, k1, y0, y1)
             stat = np.asarray(vsec[k0:k1, y0:y1, :], dtype=np.float64)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", RuntimeWarning)

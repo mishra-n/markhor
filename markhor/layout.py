@@ -26,6 +26,8 @@ PRODUCTS = {
         "noise": "noise.npz",
         "plot": "contamination.pdf",
         "masks_plot": "contamination_masks.pdf",
+        "qso_model": "qso_model.npz",
+        "qso_plot": "qsosub.pdf",
     },
     "linefit": {
         "chain": "chain.npz",

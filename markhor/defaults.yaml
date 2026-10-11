@@ -102,6 +102,17 @@ astrometry:
   centroid_iterations: 5
   aperture_arcsec: 0.15   # radius of the S/N and saturation aperture
   saturation_frac: 0.8    # a source is saturated if its peak exceeds this fraction of the image max
+  # A centroid that moved more than this from the image's median shift has wandered onto a
+  # neighbour or an edge and is dropped (the detect band's own centroids barely move).
+  max_drift_arcsec: 0.4
+  max_drift_detect_arcsec: 0.15
+  # muse: only sources inside the MUSE footprint grown by region_margin_arcsec (where the
+  # targets are; the offsets of the wide images vary across them) | all
+  region: muse
+  region_margin_arcsec: 10.0
+  # MUSE - detect band measured directly vs implied by the two offsets: error | warn above this
+  max_muse_space_arcsec: 0.1
+  muse_space_on_fail: error
   override: {}            # free-form: band -> [dra_arcsec, ddec_arcsec], used instead of the measured offset
 
 photometry:
@@ -132,12 +143,71 @@ photometry:
       tolerance_mag: 0.1
       on_fail: warn       # warn | error
       compare_curves: {}  # free-form: band -> pyobs filter name, reported as a filter-curve systematic
+  # The quasar's PSF subtracted before the photometry of a target within max_sep_arcsec of it.
+  # psf: the model of `markhor field ground-psf` (ground bands: stacked stars of the same image)
+  # and `markhor field hst-psf` (F814W: stacked quasars of the other fields), fitted to the
+  # quasar's unsaturated wings. The background then comes from the segmentation-background pixels
+  # local_bkg_arcsec around the target, and the flux spread over PSF variants enters the error.
+  # Copies of the segment rotated about the quasar, measured the same way on the subtracted
+  # image, give the subtraction's error at the target's radius (their excess scatter over the
+  # pixel noise, used when larger than the variant spread) and its bias (their median).
+  # A band is flagged (phot_raw.csv qso_flag; bagpipes.drop_flagged_bands) when the segment touches
+  # the quasar's unmodelled core or a saturation bleed, when the copies at 90/180/270 deg (on the
+  # spikes if the target is) differ from the others, or
+  # when the quasar light exceeds max_qso_frac of the flux (or the variant spread exceeds
+  # max_variant_spread of it) and too few copies fit to check the subtraction. Otherwise those two
+  # fractions are only noted (qso_note): the error already carries them.
+  qso_subtraction:
+    method: none          # none | psf
+    max_sep_arcsec: 16.0
+    local_bkg_arcsec: [3.0, 6.0]
+    max_qso_frac: 0.5
+    max_variant_spread: 0.2
 
 spectrum:
   # segmap | circle | fwdmodel (HST templates x the field's FSF fitted to every layer, MUSE-Wide /
   # MUSE HUDF style; markhor/fwdmodel.py: needs hst_segmap, `markhor field fsf` and `field hst-seg`)
   extraction: segmap
   aperture_kpc: null      # radius for extraction: circle
+  # Quasar light subtraction (markhor/qsosub.py; Johnson et al. 2018, Helton et al. 2021): every
+  # spaxel of the extraction region within radius_arcsec of the quasar is fitted as two NMF quasar
+  # components (the field's `markhor field qso-basis`) plus two BOSS galaxy eigenspectra at the
+  # target's z, and only the quasar part is subtracted; spaxels within core_arcsec become invalid.
+  # Applied to targets within max_sep_arcsec of the quasar.
+  qso_subtraction:
+    method: none          # none | nmf
+    basis: nmf_tilt       # nmf: Q1, Q2 (Helton et al. 2021) | nmf_tilt: also Q1 x, Q2 x (q3dfit-style chromatic term)
+    max_sep_arcsec: 16.0  # the quasar halo still adds 30-70% of a dwarf's continuum at 10-12" (null tests)
+    radius_arcsec: 20.0
+    core_arcsec: 1.0
+    line_mask_kms: 500.0  # the target's emission lines are left out of the fit (+- this + 3 sigma_LSF)
+    n_eigen: 4            # BOSS eigenspectra in the free fits (2 left blue starburst dwarfs' light to the quasar terms)
+    # In the target's aperture grown by protect_arcsec the quasar model is not fitted:
+    #   interpolate: the whole quasar model (shape and amplitude) is the angle-weighted mean of the
+    #                quasar-dominated spaxels at the same distance from the quasar -- no galaxy light
+    #                can enter it (validation: recovered 1.000 for injected galaxies at 3-7")
+    #   shape:       only the shape is interpolated and the amplitude fitted (46% of a galaxy's
+    #                continuum absorbed 3" from a bright quasar)
+    protect_mode: interpolate
+    protect_arcsec: 1.0
+    # the reference spaxels (not the target, not other segments) are fitted with: qso_only | qso_galaxy
+    # (also the BOSS eigenspectra, as Helton et al.; near a bright quasar they absorb part of its red wing)
+    reference_fit: qso_only
+    # under the target: arms (along the arm of the MUSE cross it sits on, never across one; off the
+    # arms 4-fold symmetric for the boxy core) | azimuthal (Gaussian in position angle, sigma 30 deg)
+    interpolation: arms
+    # smooth: beyond smooth_beyond_arcsec the reference spaxels (the extraction's background region)
+    # get the same interpolated quasar model as the target rather than their own fits, which also
+    # take the local background (the background ring was then emptied before it was measured:
+    # nulls worse than without subtraction at 14" in the validation). fit: their own fits.
+    reference_model: smooth
+    smooth_beyond_arcsec: 3.0
+    # > 0: subtract only where the quasar's white light (the basis's image) is brighter in the ring
+    # 5" inside the target's distance than in the ring 5" outside, at > detect_sigma over 8
+    # azimuthal sectors. Off (0): beyond ~7" the halo is below that test's reach and still several
+    # times a faint dwarf's continuum; the validation (scripts/qsosub_validation.py) decides per
+    # target instead, and a target where the subtraction makes the null worse sets method: none.
+    detect_sigma: 0.0
   fwdmodel:
     radius_arcsec: 4.0    # half side of the fitted box around the target
     margin_arcsec: 2.0    # sources this far outside the box still enter (their FSF wings)
@@ -198,6 +268,7 @@ bagpipes:
   photometry: mag
   use_spectrum: true
   phot_err_floor: 0.0     # fractional systematic error added in quadrature to every band (e.g. 0.05)
+  drop_flagged_bands: false  # leave out bands with a phot_raw.csv qso_flag (photometry.qso_subtraction)
   wave_range: null        # [lo, hi] observed VACUUM Angstrom of the spectrum that is fitted; null: all valid pixels
   err_scale: 1.15         # multiplies the spectrum errors before fitting
   mask_half_width: 12.0   # Angstrom masked around every emission line

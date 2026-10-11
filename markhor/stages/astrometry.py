@@ -149,6 +149,16 @@ def run(ctx):
         cat = ctx.catalog
         ctx.log.info("reference %s, detection on %s; QSO at (%.6f, %.6f) from the %s",
                      ref, det, cat["qso_ra"], cat["qso_dec"], cat["qso_source"])
+        region, vmasks = None, {}
+        if MUSE in images:
+            foot = np.isfinite(images[MUSE][0]) & (images[MUSE][0] != 0)
+            vmasks[MUSE] = foot
+            if str(acfg.region) == "muse":
+                region = (foot, images[MUSE][1], float(acfg.region_margin_arcsec))
+        elif str(acfg.region) == "muse":
+            ctx.log.warning("astrometry.region: muse without the MUSE image: every source is used")
+        drift = {k: float(acfg.max_drift_arcsec) for k in images}
+        drift[det] = float(acfg.max_drift_detect_arcsec)
         sources, measured, info = A.measure_offsets(
             images, det, ref, qso=(cat["qso_ra"], cat["qso_dec"]),
             detect_nsigma=acfg.detect_nsigma, detect_npix=acfg.detect_npix,
@@ -156,7 +166,8 @@ def run(ctx):
             min_separation_arcsec=acfg.min_separation_arcsec,
             centroid_box_arcsec=acfg.centroid_box_arcsec,
             centroid_iterations=acfg.centroid_iterations, aperture_arcsec=acfg.aperture_arcsec,
-            saturation_frac=acfg.saturation_frac, log=ctx.log)
+            saturation_frac=acfg.saturation_frac, max_drift_arcsec=drift, region_mask=region,
+            valid_masks=vmasks, log=ctx.log)
         del images
         import pandas as pd
         pd.DataFrame(sources).to_csv(str(ctx.product("sources")), index=False)
@@ -195,8 +206,9 @@ def run(ctx):
                          key, entry["dra_arcsec"], entry["dra_err"], entry["ddec_arcsec"],
                          entry["ddec_err"], entry["n_sources"], entry["source"])
 
+    checks = muse_space_check(ctx, sources if measured else None, offsets, muse, det)
     ctx.write_json("offsets", OrderedDict([("reference", ref), ("detect_band", det),
-                                           ("offsets", offsets), ("muse", muse)]))
+                                           ("offsets", offsets), ("muse", muse), ("checks", checks)]))
     if measured:
         plot_offsets(ctx.product("plot"), sources, measured, ref, det, ov, info, cfg, ctx.catalog,
                      log=ctx.log)
@@ -212,7 +224,36 @@ def run(ctx):
                         "box_pix": {k: v["box_pix"] for k, v in info["pixels"].items()}})
     if n_muse_invalid is not None:
         summary["muse_invalid_spaxels"] = n_muse_invalid
+    if checks:
+        summary["muse_minus_space"] = checks
     return summary
+
+
+def muse_space_check(ctx, sources, offsets, muse, space):
+    """The MUSE - ``space`` offset measured directly from the centroids, against the one the
+    offsets imply (muse minus offsets[space]). MUSE and HST are both tied to Gaia, so a
+    difference above astrometry.max_muse_space_arcsec means one of the two chained offsets
+    is wrong: the stage fails (or warns, astrometry.muse_space_on_fail: warn)."""
+    acfg = ctx.cfg.astrometry
+    if sources is None or muse is None or offsets.get(space) is None or "valid_" + MUSE not in sources:
+        return None
+    d = A.direct_offset(sources, MUSE, space)
+    implied = (muse["dra_arcsec"] - offsets[space]["dra_arcsec"],
+               muse["ddec_arcsec"] - offsets[space]["ddec_arcsec"])
+    diff = float(np.hypot(d["dra"] - implied[0], d["ddec"] - implied[1]))
+    rec = OrderedDict([("band", space), ("direct", [d["dra"], d["ddec"]]), ("direct_n", d["n"]),
+                       ("direct_err", [d["dra_err"], d["ddec_err"]]), ("implied", list(implied)),
+                       ("difference_arcsec", diff), ("max_arcsec", float(acfg.max_muse_space_arcsec))])
+    msg = ("MUSE - {}: direct ({:+.3f}, {:+.3f})\" from {} sources, implied by the offsets "
+           "({:+.3f}, {:+.3f})\": they differ by {:.3f}\"".format(space, d["dra"], d["ddec"], d["n"],
+                                                                  implied[0], implied[1], diff))
+    if not diff <= float(acfg.max_muse_space_arcsec):
+        if str(acfg.muse_space_on_fail) == "error":
+            raise RuntimeError(msg + " > astrometry.max_muse_space_arcsec; the offsets are inconsistent")
+        ctx.log.warning(msg)
+    else:
+        ctx.log.info(msg)
+    return rec
 
 
 # ---------------------------------------------------------------------------

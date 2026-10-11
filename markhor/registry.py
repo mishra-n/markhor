@@ -36,7 +36,7 @@ STAGES = OrderedDict((s.name, s) for s in [
     Stage("spectrum", "fitting", ["astrometry"],
           ["target", "paths", "muse", "segmap", "spectrum", "cosmology", "hst_segmap"],
           "segment-summed MUSE spectrum, annulus contamination subtracted (or the HST forward model)",
-          ["extract.py", "imaging.py", "fwdmodel.py", "fsf.py"]),
+          ["extract.py", "imaging.py", "fwdmodel.py", "fsf.py", "qsosub.py"]),
     Stage("linefit", "fitting", ["spectrum"],
           ["target.z", "muse", "lines"],
           "emission-line MCMC fit, EWs", ["lines.py"]),
@@ -126,6 +126,23 @@ def field_offsets_path(field, settings):
     return os.path.join(str(settings.output_root), field_run_name(field), "astrometry", "offsets.json")
 
 
+def qso_model_path(field, settings, band):
+    """(path, image) of the quasar PSF model for ``band`` (photometry.qso_subtraction: psf):
+    markhor.hstpsf's for the field's HST image, markhor.groundpsf's for a ground band; ``image``
+    is the band image the model was fitted on (None when not checkable)."""
+    from pathlib import Path
+    root = Path(str(settings.output_root)) / field_run_name(field)
+    if band.space:
+        from markhor.fieldbuild import FIELDS_DIR
+        from markhor.hstseg import hst_band
+        try:
+            hb = hst_band(Path(FIELDS_DIR) / "{}.yaml".format(field))
+        except Exception:
+            return None, None
+        return root / "hst_psf" / "qso_sub.npz", hb["image"]
+    return root / "ground_psf" / "{}_qso.npz".format(band.key), None
+
+
 def external_inputs(name, cfg, settings):
     """Files outside the run directory that a stage reads (for freshness checks)."""
     bands = cfg.bands_list
@@ -140,12 +157,26 @@ def external_inputs(name, cfg, settings):
             out = images + ([cfg.muse.cube] if cfg.astrometry.include_muse else [])
     elif name == "photometry":
         out = images + [cfg.segmap.file] + ([allspec] if cfg.reddening.source == "catalog" else [])
+        qs = cfg.photometry.get("qso_subtraction")
+        if qs is not None and str(qs.method) == "psf":
+            for b in bands:
+                path = qso_model_path(cfg.target.field, settings, b)[0]
+                if path is not None and path.is_file():
+                    out.append(str(path))
     elif name == "spectrum":
         out = [cfg.muse.cube, cfg.segmap.file]
+        qs = cfg.spectrum.get("qso_subtraction")
+        if qs is not None and str(qs.method) == "nmf":
+            import os
+            out.append(os.path.join(str(settings.output_root), field_run_name(cfg.target.field), "qsosub",
+                                    "qso_basis.npz"))
         if cfg.spectrum.extraction == "fwdmodel":
             import os
             fsf = os.path.join(str(settings.output_root), field_run_name(cfg.target.field), "fsf", "fsf.json")
             out += [cfg.hst_segmap.file, fsf] + [b.image for b in bands if b.key == "F814W_HST"]
+            sub = os.path.join(str(settings.output_root), field_run_name(cfg.target.field), "hst_psf", "qso_sub.fits")
+            if os.path.isfile(sub):
+                out.append(sub)
     elif name == "phot_correct":
         out = curves
     elif name == "sed_fit":

@@ -104,6 +104,12 @@ def run(ctx):
         ctx.log.info("circular aperture %.2f kpc = %.2f arcsec", float(sp.aperture_kpc), aperture_as)
     bkg_mode = str(sp.get("background", "ring"))
     err_mode = str(sp.get("errors", "legacy"))
+    qso_rec = _qso_subtraction(ctx, info, wcs, galaxy, cx, cy, pix, seg_on_muse)
+    if info.model is not None:
+        # the quasar core is invalid after the subtraction (NaN on read)
+        core = np.zeros((ny, nx), dtype=bool)
+        core[info.model.ys[info.model.core], info.model.xs[info.model.core]] = True
+        valid = ~core if valid is None else (valid & ~core)
     n_gal_invalid = n_ann_invalid = None
     if valid is not None:
         galaxy, n_gal_invalid = _drop_invalid_galaxy(ctx, galaxy, valid, edge_ok=(mode == "stat_edge"))
@@ -158,6 +164,10 @@ def run(ctx):
         "err_mode": res["err_method"], "n_random": noise.get("n_apertures", 0),
     }
     _write_fits(ctx.product("spectrum"), res, cfg, info, meta)
+    if qso_rec is not None:
+        from markhor import qsosub
+        qso_rec = qsosub.finish(ctx, info, qso_rec, galaxy, res["flux"], res["wave"])
+        _qso_header(ctx.product("spectrum"), qso_rec)
 
     _plot_spectra(ctx.product("plot"), res, r_in_kpc, r_out_kpc)
     if noise.get("f") is not None:
@@ -211,9 +221,36 @@ def run(ctx):
         "bkg_fraction_by_line": bkg_frac_lines,
         "seconds": round(time.time() - t0, 1),
     }
+    if qso_rec is not None:
+        summary["qso_subtraction"] = qso_rec
     ctx.log.info("wrote %s (%d valid pixels, median S/N %.2f per pixel)",
                  ctx.product("spectrum"), good.sum(), summary["median_snr_per_pixel"] or np.nan)
     return summary
+
+
+def _qso_subtraction(ctx, info, wcs, galaxy, cx, cy, pix, seg_on_muse=None):
+    """spectrum.qso_subtraction (markhor.qsosub): the quasar model of the spaxels this
+    extraction can read -- the aperture and the background region around it -- set as
+    ``info.model``. Returns the record (None when the method is none)."""
+    from markhor import qsosub
+    ny, nx = info.spatial_shape
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    rr = np.hypot(xx - cx, yy - cy) * pix
+    extent = float(rr[galaxy].max()) if galaxy.any() else 0.0
+    region = rr <= extent + float(ctx.cfg.spectrum.bkg_max_radius_arcsec) + 1.0
+    return qsosub.prepare(ctx, info, wcs, region, galaxy_mask=galaxy,
+                          exclude_mask=qsosub.other_sources(seg_on_muse, galaxy, info, ctx, wcs))
+
+
+def _qso_header(path, rec):
+    if not rec or not rec.get("applied"):
+        return
+    with fits.open(str(path), mode="update") as hdul:
+        for h in (hdul[0].header, hdul["SPECTRUM"].header):
+            h["QSOSUB"] = ("nmf", "quasar light subtracted (markhor.qsosub, Helton+21)")
+            h["QSOSEP"] = (round(rec["qso_sep_arcsec"], 3), "target - quasar separation [arcsec]")
+            if rec.get("qso_frac_continuum") is not None:
+                h["QSOFRAC"] = (round(rec["qso_frac_continuum"], 4), "quasar share removed, 6000-8500 A")
 
 
 def _muse_wcs(ctx, wcs):

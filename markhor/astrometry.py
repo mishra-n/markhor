@@ -4,10 +4,24 @@ Port of the pre-markhor astrometry/run_astrometry.py and astrometry_lib.py:
 
 1. detect sources on one band (convolved segmentation);
 2. drop sources near the QSO and fainter sources crowding a brighter one;
-3. in every image, keep sources that are in bounds, unsaturated and above an aperture S/N,
-   and refine their position with a centre of mass in a box;
-4. the offset of a band is the sigma-clipped mean of the per-source sky offsets
-   (band minus reference), as (dRA cos dec, dDec) in arcsec.
+3. in every image, refine each position with a centre of mass in a box, and keep the sources
+   whose box lies on valid data, that did not wander (``max_drift_arcsec`` from the band's
+   median shift), that are not a second centroid of the same object, and that are
+   unsaturated and above an aperture S/N at the final centroid;
+4. the offset of a band is the median of the per-source sky offsets (band minus reference)
+   after clipping at OFFSET_CLIP_SIGMA x 1.4826 MAD, as (dRA cos dec, dDec) in arcsec.
+
+With ``region_mask`` (``astrometry.region: muse``) only sources inside the MUSE footprint
+grown by ``region_margin_arcsec`` enter: every target lies in the MUSE field, and the
+offsets of the wide images vary across them (2026-10-09: by up to 0.18" across the ACS
+field), so the offsets are measured where they are used.
+
+Before 2026-10-09 the statistic was the mean after clipping at 3 x std, the centroids could
+wander without limit (onto neighbours, or cut off at the cube's NaN edge) and the S/N and
+saturation were measured at the starting position. In J0028, J0110 and J0454 a fifth to a
+third of the sources were such outliers, which the mean and std followed: the MUSE and HST
+offsets were wrong by 0.1-0.45" (found by the HST forward model of the MUSE FSF,
+markhor.fsf).
 
 Every size is given in arcsec and converted with each image's own WCS pixel scale. The
 sign convention is that of ``corrected_wcs``: subtracting the offset from a band's CRVAL
@@ -36,9 +50,12 @@ PILEUP_FRAC = 0.99
 PILEUP_NPIX = 5
 # Global background clip for detection and S/N (astrometry_lib.py:148, 352).
 BKG_CLIP_SIGMA = 3.0
-# Sigma clip of the per-source offsets.
+# Sigma clip of the per-source offsets (in units of 1.4826 MAD).
 OFFSET_CLIP_SIGMA = 3.0
+MAD_TO_SIGMA = 1.4826
 MIN_SOURCES = 3
+# A centroid box must have at least this fraction of usable (finite, non-zero) pixels.
+EDGE_VALID_FRAC = 0.95
 
 
 def pixel_scale_arcsec(wcs):
@@ -101,6 +118,26 @@ def background_stats(data, sigma=BKG_CLIP_SIGMA):
 # ---------------------------------------------------------------------------
 # detection and source cleaning
 # ---------------------------------------------------------------------------
+
+def in_region(ra, dec, mask, wcs, margin_arcsec):
+    """True where (ra, dec) falls inside ``mask`` (on ``wcs``) grown by ``margin_arcsec``."""
+    from scipy.ndimage import distance_transform_edt
+    scale = pixel_scale_arcsec(wcs)
+    dist = distance_transform_edt(~np.asarray(mask, dtype=bool)) * scale
+    px, py = wcs.world_to_pixel_values(np.asarray(ra, dtype=float), np.asarray(dec, dtype=float))
+    xi, yi = np.round(px).astype(int), np.round(py).astype(int)
+    ny, nx = dist.shape
+    out = np.zeros(xi.size, dtype=bool)
+    on = (xi >= 0) & (xi < nx) & (yi >= 0) & (yi < ny)
+    out[on] = dist[yi[on], xi[on]] <= margin_arcsec
+    # beyond the image: the distance to its nearest edge pixel plus the step off the array
+    off = ~on & np.isfinite(px) & np.isfinite(py)
+    if off.any():
+        cx, cy = np.clip(xi[off], 0, nx - 1), np.clip(yi[off], 0, ny - 1)
+        extra = np.hypot(xi[off] - cx, yi[off] - cy) * scale
+        out[off] = dist[cy, cx] + extra <= margin_arcsec
+    return out
+
 
 def detect_sources(data, nsigma, npix, fwhm_pix=DETECT_FWHM_PIX, bkg=None):
     """Segmentation detection on the kernel-convolved image (astrometry_lib.py:127-187).
@@ -250,12 +287,19 @@ def sky_offsets(ra, dec, ra_ref, dec_ref):
     return dra, ddec
 
 
-def clipped_offset(dra, ddec, sigma=OFFSET_CLIP_SIGMA, maxiters=10):
-    """Jointly sigma-clipped mean offset.
+def robust_sigma(v):
+    """1.4826 x the median absolute deviation from the median."""
+    v = np.asarray(v, dtype=float)
+    return float(MAD_TO_SIGMA * np.median(np.abs(v - np.median(v))))
 
-    A source is rejected when either coordinate lies more than ``sigma`` standard
-    deviations from the median. Returns the mean, its standard error, the clipped scatter,
-    the number used and the boolean ``used`` mask.
+
+def clipped_offset(dra, ddec, sigma=OFFSET_CLIP_SIGMA, maxiters=10):
+    """Jointly clipped median offset.
+
+    A source is rejected when either coordinate lies more than ``sigma`` x 1.4826 MAD from
+    the median (iterated). Returns the median, its standard error (1.2533 sigma / sqrt(n),
+    sigma the robust scatter of the survivors), the scatter, the number used, the boolean
+    ``used`` mask, and the mean of the survivors (``dra_mean``, ``ddec_mean``) for reference.
     """
     dra = np.asarray(dra, dtype=float)
     ddec = np.asarray(ddec, dtype=float)
@@ -265,23 +309,82 @@ def clipped_offset(dra, ddec, sigma=OFFSET_CLIP_SIGMA, maxiters=10):
             break
         new = used.copy()
         for v in (dra, ddec):
-            med, std = np.median(v[used]), np.std(v[used])
-            if std > 0:
-                new &= np.abs(v - med) <= sigma * std
-        if np.array_equal(new, used):
+            med, sig = np.median(v[used]), robust_sigma(v[used])
+            if sig > 0:
+                new &= np.abs(v - med) <= sigma * sig
+        if np.array_equal(new, used) or new.sum() < 3:
             break
         used = new
     n = int(used.sum())
     out = {"n": n, "used": used}
     for name, v in (("dra", dra), ("ddec", ddec)):
         if n == 0:
-            out.update({name: np.nan, name + "_err": np.nan, name + "_std": np.nan})
+            out.update({name: np.nan, name + "_err": np.nan, name + "_std": np.nan,
+                        name + "_mean": np.nan})
             continue
-        std = float(np.std(v[used], ddof=1)) if n > 1 else np.nan
-        out[name] = float(np.mean(v[used]))
-        out[name + "_err"] = std / np.sqrt(n) if n > 1 else np.nan
-        out[name + "_std"] = std
+        sig = robust_sigma(v[used]) if n > 1 else np.nan
+        out[name] = float(np.median(v[used]))
+        out[name + "_err"] = 1.2533 * sig / np.sqrt(n) if n > 1 else np.nan
+        out[name + "_std"] = sig
+        out[name + "_mean"] = float(np.mean(v[used]))
     return out
+
+
+def box_valid_fraction(data, x, y, half, valid=None):
+    """Fraction of usable pixels (finite, non-zero, and ``valid`` if given) in the
+    (2 half + 1)^2 box at each position; pixels off the array count as unusable."""
+    ny, nx = data.shape
+    out = np.zeros(len(x))
+    n_box = float((2 * half + 1) ** 2)
+    for i, (x0, y0) in enumerate(zip(x, y)):
+        if not (np.isfinite(x0) and np.isfinite(y0)):
+            continue
+        xi, yi = int(round(x0)), int(round(y0))
+        xlo, xhi = max(0, xi - half), min(nx, xi + half + 1)
+        ylo, yhi = max(0, yi - half), min(ny, yi + half + 1)
+        if xlo >= xhi or ylo >= yhi:
+            continue
+        cut = data[ylo:yhi, xlo:xhi]
+        good = np.isfinite(cut) & (cut != 0)
+        if valid is not None:
+            good &= valid[ylo:yhi, xlo:xhi]
+        out[i] = good.sum() / n_box
+    return out
+
+
+def drift_outliers(dx, dy, scale, max_drift_arcsec, ok):
+    """True where a centroid moved more than ``max_drift_arcsec`` from where the band's
+    sources moved on median (the band's own offset is not a drift)."""
+    dx = np.asarray(dx, dtype=float)
+    dy = np.asarray(dy, dtype=float)
+    use = ok & np.isfinite(dx) & np.isfinite(dy)
+    if not use.any() or max_drift_arcsec is None:
+        return np.zeros(dx.size, dtype=bool)
+    mx, my = np.median(dx[use]), np.median(dy[use])
+    return ~(np.hypot(dx - mx, dy - my) * scale <= float(max_drift_arcsec))
+
+
+def duplicates(xc, yc, ok, min_sep_pix):
+    """True for every centroid within ``min_sep_pix`` of another valid centroid (two
+    candidates converged onto one object: neither is an independent measurement)."""
+    out = np.zeros(len(xc), dtype=bool)
+    idx = np.flatnonzero(ok & np.isfinite(xc) & np.isfinite(yc))
+    if idx.size < 2:
+        return out
+    from scipy.spatial import cKDTree
+    tree = cKDTree(np.column_stack([xc[idx], yc[idx]]))
+    for a, b in tree.query_pairs(min_sep_pix):
+        out[idx[a]] = out[idx[b]] = True
+    return out
+
+
+def direct_offset(sources, key, ref):
+    """Median (key minus ref) offset over the sources valid in both, measured directly from
+    their centroids (``sources`` as measure_offsets returns it)."""
+    use = np.asarray(sources["valid_" + key], dtype=bool) & np.asarray(sources["valid_" + ref], dtype=bool)
+    dra, ddec = sky_offsets(sources["ra_" + key], sources["dec_" + key], sources["ra_" + ref],
+                            sources["dec_" + ref])
+    return clipped_offset(np.where(use, dra, np.nan), np.where(use, ddec, np.nan))
 
 
 # ---------------------------------------------------------------------------
@@ -291,12 +394,18 @@ def clipped_offset(dra, ddec, sigma=OFFSET_CLIP_SIGMA, maxiters=10):
 def measure_offsets(images, detect, reference, qso=None, detect_nsigma=4.0, detect_npix=6,
                     snr_min=4.0, exclude_qso_arcsec=15.0, min_separation_arcsec=0.75,
                     centroid_box_arcsec=2.0, centroid_iterations=5, aperture_arcsec=APERTURE_ARCSEC,
-                    saturation_frac=0.8, log=None):
+                    saturation_frac=0.8, max_drift_arcsec=None, region_mask=None,
+                    valid_masks=None, log=None):
     """Measure the offset of every image in ``images`` relative to ``reference``.
 
     ``images`` maps a key to ``(data, wcs)``; ``detect`` and ``reference`` are keys of it.
-    A source enters the offset of image k when it is valid (in bounds, S/N > ``snr_min``,
-    unsaturated, finite centroid) in k, the reference and the detection image.
+    A source enters the offset of image k when it is valid in k, the reference and the
+    detection image: its centroid box (at the start and at the end) has EDGE_VALID_FRAC of
+    usable pixels (``valid_masks[k]`` too, e.g. the MUSE STAT footprint), its centroid moved
+    no more than ``max_drift_arcsec[k]`` (dict, or one number; None: no limit) from the
+    image's median shift, no other centroid lies within ``min_separation_arcsec``, and at the
+    final centroid S/N > ``snr_min`` and it is unsaturated. ``region_mask`` = (mask, wcs, margin
+    arcsec): only sources inside ``mask`` (on ``wcs``) grown by the margin are candidates.
 
     Returns ``(sources, offsets, info)``:
       sources  OrderedDict of per-source columns (for sources.csv)
@@ -326,13 +435,23 @@ def measure_offsets(images, detect, reference, qso=None, detect_nsigma=4.0, dete
 
     x, y, flux, dist_qso = x[keep], y[keep], flux[keep], dist_qso[keep]
     ra, dec = det_wcs.pixel_to_world_values(x, y)
+    n_region = None
+    if region_mask is not None:
+        inside = in_region(ra, dec, *region_mask)
+        x, y, flux, dist_qso = x[inside], y[inside], flux[inside], dist_qso[inside]
+        ra, dec = ra[inside], dec[inside]
+        n_region = int(inside.sum())
+        say("{} candidates inside the region (footprint + {:.0f} arcsec)".format(n_region, region_mask[2]))
     sources = OrderedDict([
         ("id", np.arange(x.size)), ("ra", ra), ("dec", dec),
         ("x_detect", x), ("y_detect", y), ("flux_detect", flux), ("dist_qso_arcsec", dist_qso),
     ])
 
     info = {"n_detected": int(n_detected), "n_near_qso": n_qso, "n_candidates": int(x.size),
-            "pixels": {}}
+            "n_region": n_region, "pixels": {}}
+    if not isinstance(max_drift_arcsec, dict):
+        max_drift_arcsec = {k: max_drift_arcsec for k in images}
+    valid_masks = valid_masks or {}
     sky = {}
     valid = {}
     for key, (data, wcs) in images.items():
@@ -346,32 +465,44 @@ def measure_offsets(images, detect, reference, qso=None, detect_nsigma=4.0, dete
             px, py = wcs.world_to_pixel_values(ra, dec)
             px, py = np.asarray(px, dtype=float), np.asarray(py, dtype=float)
         ny, nx = data.shape
+        vmask = valid_masks.get(key)
         inb = ((px >= margin) & (px < nx - margin) & (py >= margin) & (py < ny - margin))
+        inb &= box_valid_fraction(data, px, py, half, vmask) >= EDGE_VALID_FRAC
         med, std = bkg[key] if key in bkg else background_stats(data)
         snr = np.full(px.size, np.nan)
         sat = np.ones(px.size, dtype=bool)
         xc = np.full(px.size, np.nan)
         yc = np.full(px.size, np.nan)
         if inb.any():
-            snr[inb] = aperture_snr(data, px[inb], py[inb], r_ap, med, std)
-            sat[inb] = saturated(data, px[inb], py[inb], r_ap, np.nanmax(data), saturation_frac)
             xc[inb], yc[inb] = centroid_com(data, px[inb], py[inb], half,
                                             iterations=centroid_iterations)
-        ok = inb & (snr > snr_min) & ~sat & np.isfinite(xc) & np.isfinite(yc)
+        # where the centroid ended: on valid data, measured there
+        fin = inb & np.isfinite(xc) & np.isfinite(yc)
+        fin &= box_valid_fraction(data, xc, yc, half, vmask) >= EDGE_VALID_FRAC
+        if fin.any():
+            snr[fin] = aperture_snr(data, xc[fin], yc[fin], r_ap, med, std)
+            sat[fin] = saturated(data, xc[fin], yc[fin], r_ap, np.nanmax(data), saturation_frac)
+        ok = fin & (snr > snr_min) & ~sat
+        drift = drift_outliers(xc - px, yc - py, scale, max_drift_arcsec.get(key), ok) & ok
+        ok &= ~drift
+        dup = duplicates(xc, yc, ok, min_separation_arcsec / scale) & ok
+        ok &= ~dup
         rac, decc = wcs.pixel_to_world_values(xc, yc)
         sky[key] = (np.asarray(rac, dtype=float), np.asarray(decc, dtype=float))
         valid[key] = ok
         info["pixels"][key] = {"scale_arcsec": scale, "box_pix": 2 * half + 1,
                                "aperture_pix": r_ap, "bkg_median": med, "bkg_std": std,
-                               "n_in_bounds": int(inb.sum()), "n_saturated": int((inb & sat).sum()),
-                               "n_valid": int(ok.sum())}
-        for col, v in (("x", px), ("y", py), ("snr", snr), ("sat", inb & sat), ("inbounds", inb),
-                       ("valid", ok), ("xc", xc), ("yc", yc), ("ra", sky[key][0]),
-                       ("dec", sky[key][1])):
+                               "n_in_bounds": int(inb.sum()), "n_edge_end": int((inb & ~fin).sum()),
+                               "n_saturated": int((fin & sat).sum()), "n_drift": int(drift.sum()),
+                               "n_duplicate": int(dup.sum()), "n_valid": int(ok.sum())}
+        for col, v in (("x", px), ("y", py), ("snr", snr), ("sat", fin & sat), ("inbounds", inb),
+                       ("drift", drift), ("dup", dup), ("valid", ok), ("xc", xc), ("yc", yc),
+                       ("ra", sky[key][0]), ("dec", sky[key][1])):
             sources["{}_{}".format(col, key)] = v
-        say("{:<12} {:.3f}\"/pix box {:d} px, aperture r={:.2f} px: {} in bounds, "
-            "{} saturated, {} valid".format(key, scale, 2 * half + 1, r_ap, int(inb.sum()),
-                                            int((inb & sat).sum()), int(ok.sum())))
+        say("{:<12} {:.3f}\"/pix box {:d} px, aperture r={:.2f} px: {} on valid data, {} left it, "
+            "{} saturated, {} drifted, {} duplicates, {} valid".format(
+                key, scale, 2 * half + 1, r_ap, int(inb.sum()), int((inb & ~fin).sum()),
+                int((fin & sat).sum()), int(drift.sum()), int(dup.sum()), int(ok.sum())))
 
     offsets = OrderedDict()
     base = valid[reference] & valid[detect]

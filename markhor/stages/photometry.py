@@ -9,18 +9,24 @@ which keep a non-detection as flux +- error. Dereddening is mag - A_lambda, i.e.
 times 10^(0.4 A_lambda).
 """
 
+import math
 from collections import OrderedDict
 
 import numpy as np
 
 from markhor.cosmo import arcsec_per_kpc
 from markhor.imaging import corrected_wcs, load_image, load_offsets, target_segmap
-from markhor.photometry import galactic_extinction, segment_photometry
+from markhor.photometry import galactic_extinction, halo_null_test, segment_photometry
 
 FLUX_COLUMNS = ["fnu_ujy", "fnu_ujy_err", "fnu_dered_ujy", "fnu_dered_ujy_err"]
+# photometry.qso_subtraction: the quasar light the PSF model took out of the segment, its spread
+# over PSF variants, the scatter and median of rotated copies of the segment (halo_null_test; the
+# larger of the two enters fnu_ujy_err), the quasar light's fraction of the flux, and the flag
+QSO_COLUMNS = ["qso_sep_arcsec", "qso_fnu_ujy", "qso_sys_ujy", "qso_null_n", "qso_null_median_ujy",
+               "qso_null_std_ujy", "qso_null_sym_ujy", "qso_frac", "qso_note", "qso_flag"]
 COLUMNS = (["band", "label", "image", "segment_id", "npix", "bkg_per_pix", "flux", "flux_err",
             "mag_ab", "mag_ab_err", "a_lambda", "a_lambda_source", "mag_ab_dered",
-            "mag_ab_dered_err"] + FLUX_COLUMNS + ["dra_arcsec", "ddec_arcsec", "note"])
+            "mag_ab_dered_err"] + FLUX_COLUMNS + ["dra_arcsec", "ddec_arcsec", "note"] + QSO_COLUMNS)
 
 
 def deredden_flux(fnu, fnu_err, a_lambda):
@@ -29,9 +35,10 @@ def deredden_flux(fnu, fnu_err, a_lambda):
     return fnu * k, fnu_err * k
 
 
-def phot_row(band, res, seg_id, a_lambda, a_source, dra, ddec):
-    """One phot_raw.csv row from a segment_photometry result."""
+def phot_row(band, res, seg_id, a_lambda, a_source, dra, ddec, qso=None):
+    """One phot_raw.csv row from a segment_photometry result (``qso``: the QSO_COLUMNS)."""
     fnu_dered, fnu_dered_err = deredden_flux(res["fnu_ujy"], res["fnu_ujy_err"], a_lambda)
+    qso = qso or {}
     return OrderedDict([
         ("band", band.key), ("label", band.label), ("image", band.image),
         ("segment_id", seg_id), ("npix", res["npix"]), ("bkg_per_pix", res["bkg_per_pix"]),
@@ -42,7 +49,125 @@ def phot_row(band, res, seg_id, a_lambda, a_source, dra, ddec):
         ("fnu_ujy", res["fnu_ujy"]), ("fnu_ujy_err", res["fnu_ujy_err"]),
         ("fnu_dered_ujy", fnu_dered), ("fnu_dered_ujy_err", fnu_dered_err),
         ("dra_arcsec", dra), ("ddec_arcsec", ddec), ("note", res["note"]),
-    ])
+    ] + [(c, qso.get(c, "" if c in ("qso_flag", "qso_note") else np.nan)) for c in QSO_COLUMNS])
+
+
+def qso_setup(ctx):
+    """photometry.qso_subtraction for this target: None when off, else a dict with
+    ``applied`` (the target is within max_sep_arcsec of its field's quasar) and the separation."""
+    qs = ctx.cfg.photometry.get("qso_subtraction")
+    method = "none" if qs is None else str(qs.method or "none")
+    if method == "none":
+        return None
+    if method != "psf":
+        raise ValueError("photometry.qso_subtraction.method must be none or psf, not {!r}".format(method))
+    from astropy.coordinates import SkyCoord
+    from markhor.fluxcal import _cubs_qso
+    qso = _cubs_qso().get(ctx.cfg.target.field)
+    if qso is None:
+        ctx.log.warning("no quasar position for field %s: no quasar subtraction", ctx.cfg.target.field)
+        return None
+    sep = float(SkyCoord(float(ctx.cfg.target.ra), float(ctx.cfg.target.dec), unit="deg").separation(
+        SkyCoord(*qso, unit="deg")).arcsec)
+    applied = sep <= float(qs.max_sep_arcsec)
+    ctx.log.info("quasar %.1f\" away: %s", sep, "PSF subtraction and a local background" if applied else
+                 "beyond photometry.qso_subtraction.max_sep_arcsec, no subtraction")
+    return {"applied": applied, "sep": sep, "cfg": qs}
+
+
+def qso_band_model(ctx, band):
+    """The band's quasar PSF model (markhor.groundpsf / markhor.hstpsf) as segment_photometry's
+    ``qso`` argument plus its centre and core radius, or (None, reason)."""
+    from markhor import groundpsf, hstpsf
+    from markhor.registry import qso_model_path
+    field = ctx.cfg.target.field
+    path, image = qso_model_path(field, ctx.settings, band)
+    if path is None:
+        return None, "no quasar model for this band"
+    if image is not None and str(image) != str(band.image):
+        return None, "the quasar model is of {}, not {}".format(image, band.image)
+    if not path.is_file():
+        return None, "no quasar model ({}; run `markhor field {}-psf {}`)".format(
+            path, "hst" if band.space else "ground", field)
+    d = np.load(str(path))
+    if "image" in d.files and str(d["image"]) != str(band.image):
+        return None, "the quasar model is of {}, not {}".format(d["image"], band.image)
+    core = hstpsf.CORE_ARCSEC if band.space else groundpsf.CORE_ARCSEC
+    return {"models": [d["model"]] + list(d["variants"]), "origin": tuple(int(v) for v in d["origin"]),
+            "centre": tuple(float(v) for v in d["centre"]), "core_arcsec": core, "path": str(path)}, ""
+
+
+def add_null_error(res, null):
+    """Replace the PSF-variant term of the flux error by the rotated copies' excess scatter
+    (beyond the pixel noise already in it), or the excess rms of the 90/180/270 deg copies
+    (a spike residual at the target's position angle), when larger; flux_err/fnu_ujy_err
+    updated."""
+    if null is None:
+        return
+    stat2 = (res["bkg_std"] * res["conv"]) ** 2 * res["npix"]
+    excess = math.sqrt(max(0.0, null["std"] ** 2 - stat2))
+    if null["n_sym"]:
+        excess = max(excess, math.sqrt(max(0.0, null["sym_rms"] ** 2 - stat2)))
+    if excess <= res["qso_sys"]:
+        return
+    err = math.sqrt(max(0.0, (res["fnu_ujy_err"] / res["fnu_per_cr"]) ** 2 - res["qso_sys"] ** 2) + excess ** 2)
+    res["qso_sys"] = excess
+    res["qso_sys_ujy"] = excess * res["fnu_per_cr"]
+    res["fnu_ujy_err"] = err * res["fnu_per_cr"]
+    if np.isfinite(res["flux_err"]):
+        res["flux_err"] = err
+        res["mag_ab_err"] = 2.5 / np.log(10.0) * err / res["flux"]
+
+
+def qso_flags(res, band, header, data, model, qcfg, scale, null):
+    """(qso_frac, qso_flag, note) of a quasar-subtracted band. The flag (which
+    bagpipes.drop_flagged_bands acts on) marks a measurement the subtraction cannot support:
+    the segment on the quasar's unmodelled core or saturation bleed; quasar light above
+    max_qso_frac of the flux (or a PSF-variant spread above max_variant_spread of it) with
+    too few rotated copies to measure the subtraction's error (halo_null_test); or copies at
+    90/180/270 deg (on the spikes if the target is) off the other copies by > 3 sigma and > half
+    the flux error. The quasar fraction and variant spread alone are noted, not flagged: the
+    error carries them."""
+    from markhor import groundpsf
+    flags, notes = [], []
+    flux = res["flux"]
+    frac = res["qso_flux"] / abs(flux) if flux != 0 else np.inf
+    spread = res["qso_var"] / abs(flux) if flux != 0 else np.inf
+    heavy = frac > float(qcfg.max_qso_frac) or flux <= 0 < res["qso_flux"]
+    wobbly = spread > float(qcfg.max_variant_spread)
+    if heavy:
+        notes.append("quasar light {:.0%} of the flux".format(frac) if np.isfinite(frac) and flux > 0
+                     else "flux <= 0 after subtraction")
+    if wobbly:
+        notes.append("PSF-variant spread {:.0%} of the flux".format(spread))
+    x0, x1, y0, y1 = res["bounds"]
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    cx, cy = model["centre"]
+    seg = res["mask"]
+    if seg.any() and float(np.min(np.hypot(xx[seg] - cx, yy[seg] - cy))) * scale < model["core_arcsec"] + 0.5:
+        flags.append("segment within {:.1f}\" of the quasar centre".format(model["core_arcsec"] + 0.5))
+    if not band.space:
+        sat = groundpsf.band_saturation(header, data)
+        bleed = groundpsf._grow(np.asarray(data[y0:y1, x0:x1]) > 0.7 * sat, groundpsf.BLEED_GROW_ARCSEC / scale)
+        if (bleed & seg).any():
+            flags.append("segment on a saturation bleed")
+    if null is None:
+        if heavy or wobbly:
+            flags.append("too few rotated copies to check the subtraction ({})".format("; ".join(notes)))
+    else:
+        # The copies' median is not flagged: far from any quasar it is as large in F814W (the
+        # median background of a drizzled image sits below its mean; correlated noise), so it
+        # measures the background estimate rather than the subtraction. The 90/180/270 deg copies
+        # against the others isolate a spike residual at the target's angle.
+        err_flux = res["fnu_ujy_err"] / res["fnu_per_cr"]
+        stat = res["bkg_std"] * res["conv"] * math.sqrt(res["npix"])
+        scatter = max(stat, null["std"])
+        excess = null["sym_mean"] - null["median"] if null["n_sym"] else np.nan
+        if null["n_sym"] >= 2 and abs(excess) > 3 * scatter / math.sqrt(null["n_sym"]) and \
+                abs(excess) > 0.5 * err_flux:
+            flags.append("copies at 90/180/270 deg off the others by {:+.2g} (a spike residual; flux error "
+                         "{:.2g})".format(excess, err_flux))
+    return frac, "; ".join(flags), "; ".join(notes)
 
 
 def run(ctx):
@@ -73,6 +198,8 @@ def run(ctx):
             raise RuntimeError("astrometry/offsets.json has no offset for {}".format(missing))
 
     source = cfg.reddening.source
+    qso = qso_setup(ctx)
+    qso_summary = {}
     rows, stamps = [], []
     for band in cfg.bands_list:
         data, header, wcs = load_image(band.image, band.hdu)
@@ -83,13 +210,44 @@ def run(ctx):
         # reference frame; the segment's sky footprint is then reprojected onto the pixels
         # that actually hold its light.
         wcs = corrected_wcs(wcs, dra, ddec)
+        model, why, qrow, local = None, "", None, None
+        if qso is not None and qso["applied"]:
+            model, why = qso_band_model(ctx, band)
+            local = [float(v) for v in qso["cfg"].local_bkg_arcsec]
         res = segment_photometry(data, header, wcs, seg_data, seg_wcs, seg_id, ra, dec,
                                  size_arcsec, band.flux_method, band.mag_method, band.zp,
-                                 clip_sigma=pcfg.bkg_clip_sigma, bkg_seed=int(pcfg.bkg_seed))
+                                 clip_sigma=pcfg.bkg_clip_sigma, bkg_seed=int(pcfg.bkg_seed),
+                                 qso=model, local_bkg_arcsec=local)
+        null = None
+        if qso is not None and qso["applied"]:
+            from markhor.astrometry import pixel_scale_arcsec
+            if model is not None:
+                null = halo_null_test(data, wcs, seg_data, seg_wcs, res, model, local,
+                                      clip_sigma=pcfg.bkg_clip_sigma)
+                add_null_error(res, null)
+                frac, flag, qnote = qso_flags(res, band, header, data, model, qso["cfg"],
+                                              pixel_scale_arcsec(wcs), null)
+            else:
+                frac, flag, qnote = np.nan, "quasar not subtracted: " + why, ""
+                ctx.log.warning("%s: %s", band.key, flag)
+            fnu_per_cr = res["fnu_per_cr"]
+            qrow = {"qso_sep_arcsec": qso["sep"], "qso_fnu_ujy": res["qso_fnu_ujy"],
+                    "qso_sys_ujy": res["qso_sys_ujy"], "qso_frac": frac, "qso_flag": flag, "qso_note": qnote,
+                    "qso_null_n": null["n"] if null else 0,
+                    "qso_null_median_ujy": null["median"] * fnu_per_cr if null else np.nan,
+                    "qso_null_std_ujy": null["std"] * fnu_per_cr if null else np.nan,
+                    "qso_null_sym_ujy": null["sym_mean"] * fnu_per_cr if null and null["n_sym"] else np.nan}
+            qso_summary[band.key] = {"qso_frac": sig_figs(frac), "flag": flag}
+            ctx.log.info("%-11s quasar PSF: %.4g uJy taken out of the segment (%.0f%% of the flux); "
+                         "PSF variants spread %.4g uJy, %d rotated copies %.4g uJy (median %+.4g; at "
+                         "90/180/270 deg %+.4g): %.4g uJy in the error%s", band.key, res["qso_fnu_ujy"],
+                         100 * frac, res["qso_var"] * fnu_per_cr, qrow["qso_null_n"], qrow["qso_null_std_ujy"],
+                         qrow["qso_null_median_ujy"], qrow["qso_null_sym_ujy"], res["qso_sys_ujy"],
+                         "  FLAG: " + flag if flag else "")
         del data
         catalog_a = ctx.catalog["a_lambda"] if (source == "catalog" and band.a_lambda is None) else None
         a_lambda, a_source = galactic_extinction(band, source, catalog_a)
-        row = phot_row(band, res, seg_id, a_lambda, a_source, dra, ddec)
+        row = phot_row(band, res, seg_id, a_lambda, a_source, dra, ddec, qso=qrow)
         rows.append(row)
         stamps.append((band, res))
         ctx.log.info("%-11s npix %5d  bkg %.4g +- %.4g  flux %.4g +- %.4g  AB %.4f +- %.4f  "
@@ -109,6 +267,9 @@ def run(ctx):
     plot_stamps(ctx.product("plot"), stamps, seg_id, cfg, size_arcsec, bool(pcfg.apply_astrometry),
                 log=ctx.log)
     return {"segment_id": seg_id, "aperture_arcsec": cfg.segmap.aperture_arcsec,
+            "qso_subtraction": None if qso is None else {"applied": qso["applied"],
+                                                         "qso_sep_arcsec": round(qso["sep"], 2),
+                                                         "bands": qso_summary},
             "apply_astrometry": bool(pcfg.apply_astrometry),
             "mag_ab": {r["band"]: round(float(r["mag_ab"]), 4) for r in rows},
             "mag_ab_dered": {r["band"]: round(float(r["mag_ab_dered"]), 4) for r in rows},
