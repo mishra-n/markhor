@@ -73,21 +73,23 @@ def snr(samples):
     return p["p50"] / half if half > 0 else float("inf")
 
 
-def sfr_upper_limit(flux, loglum, line, log_c_halpha, a_line, nsigma=3.0):
+def sfr_upper_limit(flux, loglum, line, log_c_halpha, a_line, nsigma=3.0, dist=None):
     """Upper limit on log SFR from the draws of an undetected line.
 
     The flux limit is max(median, 0) + nsigma x half the 16-84 range of the flux draws (their
     sign included); the log L of that flux uses the distance factor of the draws (log L - log F,
-    the same for every draw), and the median line attenuation dereddens it.
+    the same for every draw) -- or ``dist`` (log10 of the luminosity of a unit flux) when no draw
+    is positive -- and the median line attenuation dereddens it.
     """
     flux = np.asarray(flux, dtype=float)
     p = pct(flux)
     width = 0.5 * (p["p84"] - p["p16"])
     f_lim = max(p["p50"], 0.0) + nsigma * width
     pos = (flux > 0) & np.isfinite(loglum)
-    if not pos.any() or not f_lim > 0:
+    if not f_lim > 0 or not (pos.any() or dist is not None):
         raise ValueError("no positive flux draw to set the luminosity scale of {}".format(line))
-    dist = float(np.median(loglum[pos] - np.log10(flux[pos])))
+    if pos.any():
+        dist = float(np.median(loglum[pos] - np.log10(flux[pos])))
     logl_lim = np.log10(f_lim) + dist
     a_med = float(np.nanmedian(np.asarray(a_line, dtype=float)))
     logsfr_lim = float(log_sfr(np.array([logl_lim]), line, log_c_halpha, np.array([a_med]))[0])

@@ -307,7 +307,10 @@ def run(ctx):
     kind = ("value" if detected else "upper_limit") if corrected else \
         ("lower_limit" if detected else "unconstrained")
     if not detected:
-        limit = S.sfr_upper_limit(line_flux, logl, line, scfg.log_c_halpha, a_line, float(scfg.limit_nsigma))
+        from markhor.cosmo import flux_to_luminosity
+        unit = float(np.log10(np.asarray(flux_to_luminosity(ctx.cosmo, cfg.z, np.array([1.0])), dtype=float)[0]))
+        limit = S.sfr_upper_limit(line_flux, logl, line, scfg.log_c_halpha, a_line, float(scfg.limit_nsigma),
+                                  dist=unit)
         limit["line_snr"] = line_snr
         if corrected:
             ctx.log.warning("%s S/N %.2f < %.1f: the line SFR is a %.0f-sigma upper limit, log SFR "
