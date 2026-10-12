@@ -20,6 +20,7 @@ PRODUCTS = {
     "photometry": {
         "table": "phot_raw.csv",
         "plot": "phot_diagnostic.pdf",
+        "fwd_plot": "phot_fwdmodel.pdf",
     },
     "spectrum": {
         "spectrum": "spectrum_1d.fits",

@@ -510,6 +510,14 @@ def load_config(path):
         errors.append("reddening.source must be 'catalog' or 'table'")
     if data["bagpipes"].get("photometry") not in ("mag", "flux"):
         errors.append("bagpipes.photometry must be 'mag' or 'flux'")
+    if data["photometry"].get("method") not in ("segment", "fwdmodel", "auto"):
+        errors.append("photometry.method must be 'segment', 'fwdmodel' or 'auto'")
+    if data["photometry"].get("method") == "fwdmodel" and not (data.get("hst_segmap") or {}).get("seg_ids"):
+        errors.append("photometry.method 'fwdmodel' needs a reviewed hst_segmap (markhor sample hst-segments --apply)")
+    if (data["photometry"].get("fwdmodel") or {}).get("kernel") not in ("matched", "direct", "moffat"):
+        errors.append("photometry.fwdmodel.kernel must be 'matched', 'direct' or 'moffat'")
+    if data["photometry"]["peg"].get("enabled") not in (True, False, "auto"):
+        errors.append("photometry.peg.enabled must be true, false or auto")
     if data["photometry"]["peg"]["check"].get("on_fail") not in ("warn", "error"):
         errors.append("photometry.peg.check.on_fail must be 'warn' or 'error'")
 

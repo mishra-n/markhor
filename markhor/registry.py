@@ -30,9 +30,11 @@ STAGES = OrderedDict((s.name, s) for s in [
     Stage("photometry", "fitting", ["astrometry"],
           ["target", "paths", "bands", "segmap", "reddening", "cosmology",
            "photometry.apply_astrometry", "photometry.cutout_kpc", "photometry.bkg_clip_sigma",
-           "photometry.bkg_seed"],
-          "SExtractor-segment photometry in every band, dereddened",
-          ["imaging.py", "filters.py", "catalog.py"]),
+           "photometry.bkg_seed", "photometry.qso_subtraction", "photometry.empty_apertures",
+           "photometry.method", "photometry.fwdmodel", "hst_segmap"],
+          "SExtractor-segment or forward-modelled (HST templates) photometry in every band, dereddened",
+          ["imaging.py", "filters.py", "catalog.py", "groundpsf.py", "hstpsf.py", "imgfwd.py", "bandpsf.py",
+           "fsf.py"]),
     Stage("spectrum", "fitting", ["astrometry"],
           ["target", "paths", "muse", "segmap", "spectrum", "cosmology", "hst_segmap"],
           "segment-summed MUSE spectrum, annulus contamination subtracted (or the HST forward model)",
@@ -163,6 +165,12 @@ def external_inputs(name, cfg, settings):
                 path = qso_model_path(cfg.target.field, settings, b)[0]
                 if path is not None and path.is_file():
                     out.append(str(path))
+        if str(cfg.photometry.get("method", "segment")) != "segment" and cfg.hst_segmap.seg_ids:
+            import os
+            root = os.path.join(str(settings.output_root), field_run_name(cfg.target.field))
+            out += [cfg.hst_segmap.file, os.path.join(root, "hst_psf", "qso_sub.fits")]
+            out += [os.path.join(root, "band_psf", "{}.npz".format(b.key)) for b in bands if not b.space]
+            out = [p for p in out if p and (not str(p).startswith(root) or os.path.isfile(p))]
     elif name == "spectrum":
         out = [cfg.muse.cube, cfg.segmap.file]
         qs = cfg.spectrum.get("qso_subtraction")

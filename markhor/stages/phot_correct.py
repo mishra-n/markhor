@@ -141,6 +141,10 @@ def run_check(ctx, table, curves):
                               peg.check.tolerance_mag, compare=compare or None,
                               peg_enabled=bool(peg.enabled))
     rec["peg_possible"] = True
+    # the measured F814W - i against the templates' i - F814W: ~0 when both bands measure the same
+    # light (total, forward-modelled fluxes); the old segment offsets were aperture loss
+    if rec.get("template_mean") is not None and rec.get("measured_offset") is not None:
+        rec["residual_offset"] = float(rec["measured_offset"] + rec["template_mean"])
     rec["measured_offset_err"] = measured_err
     for name, col in rec["templates"].items():
         extra = ""
@@ -185,7 +189,14 @@ def run(ctx):
     emission_lines(ctx, table, curves)
 
     rec = run_check(ctx, table, curves)
-    apply = bool(peg.enabled and peg.reference is not None and rec["peg_possible"])
+    enabled = peg.enabled
+    if enabled == "auto":
+        # the peg transfers an aperture correction; forward-modelled fluxes are totals already
+        meth = table.set_index("band")["method"] if "method" in table.columns else None
+        enabled = not (meth is not None and peg.reference in meth.index and peg.via in meth.index
+                       and str(meth[peg.via]) == "fwdmodel")
+        rec["peg_auto"] = "off: forward-modelled photometry" if not enabled else "on: segment photometry"
+    apply = bool(enabled and peg.reference is not None and rec["peg_possible"])
     skip = None
     if apply:
         off, off_err = rec["measured_offset"], rec.get("measured_offset_err", 0.0)

@@ -143,16 +143,22 @@ def read_linefit_summary(path):
 
 
 def flagged_bands(photometry_csv):
-    """{band: qso_flag} of the photometry table's flagged bands (photometry.qso_subtraction);
-    empty when the table or the column does not exist."""
+    """{band: reason} of the photometry table's flagged bands (qso_flag of
+    photometry.qso_subtraction, fwd_flag of the forward model); empty when the table or the
+    columns do not exist."""
     import csv
     from pathlib import Path
     if photometry_csv is None or not Path(str(photometry_csv)).is_file():
         return {}
     with open(str(photometry_csv)) as fh:
         rows = list(csv.DictReader(fh))
-    return OrderedDict((r["band"].strip(), r["qso_flag"].strip()) for r in rows
-                       if (r.get("qso_flag") or "").strip() not in ("", "nan"))
+    out = OrderedDict()
+    for r in rows:
+        why = [(r.get(c) or "").strip() for c in ("qso_flag", "fwd_flag")]
+        why = [w for w in why if w not in ("", "nan")]
+        if why:
+            out[r["band"].strip()] = "; ".join(why)
+    return out
 
 
 def settings_from_config(cfg, photometry_csv, spectrum_fits=None, linefit_summary=None):

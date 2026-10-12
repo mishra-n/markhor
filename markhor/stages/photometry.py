@@ -1,7 +1,14 @@
-"""photometry: SExtractor-segment photometry of the target in every band, dereddened.
+"""photometry: the target's flux in every band, dereddened.
 
-Writes phot_raw.csv (docs/products.md) and phot_diagnostic.pdf (each band's cutout with
-the segment that was summed and the background pixels).
+photometry.method segment: the SExtractor segment summed in every band. fwdmodel (and auto where
+a reviewed hst_segmap exists): the ground bands fitted with the HST F814W templates of the target
+and its neighbours through each band's PSF kernel, F814W the grown HST segment (markhor.imgfwd);
+the segment photometry is kept alongside (seg_fnu_ujy). A band the forward model cannot measure
+keeps its segment photometry, with fwd_flag set.
+
+Writes phot_raw.csv (docs/products.md), phot_diagnostic.pdf (each band's cutout with the segment
+that was summed and the background pixels) and, for the forward model, phot_fwdmodel.pdf (data,
+model and residual per band; the SED).
 
 Every band is measured twice over: as AB magnitudes (nan when the flux is <= 0) and as
 signed flux densities in uJy on the same calibration (markhor.photometry.count_rate_to_fnu),
@@ -16,7 +23,8 @@ import numpy as np
 
 from markhor.cosmo import arcsec_per_kpc
 from markhor.imaging import corrected_wcs, load_image, load_offsets, target_segmap
-from markhor.photometry import galactic_extinction, halo_null_test, segment_photometry
+from markhor.photometry import (empty_aperture_correction, galactic_extinction, halo_null_test,
+                                segment_photometry)
 
 FLUX_COLUMNS = ["fnu_ujy", "fnu_ujy_err", "fnu_dered_ujy", "fnu_dered_ujy_err"]
 # photometry.qso_subtraction: the quasar light the PSF model took out of the segment, its spread
@@ -24,9 +32,25 @@ FLUX_COLUMNS = ["fnu_ujy", "fnu_ujy_err", "fnu_dered_ujy", "fnu_dered_ujy_err"]
 # larger of the two enters fnu_ujy_err), the quasar light's fraction of the flux, and the flag
 QSO_COLUMNS = ["qso_sep_arcsec", "qso_fnu_ujy", "qso_sys_ujy", "qso_null_n", "qso_null_median_ujy",
                "qso_null_std_ujy", "qso_null_sym_ujy", "qso_frac", "qso_note", "qso_flag"]
+# photometry.empty_apertures: copies of the segment on empty sky (random, or rotated about the
+# quasar), their number, median (subtracted from the flux) and scatter (the flux error)
+EA_COLUMNS = ["ea_method", "ea_n", "ea_median_ujy", "ea_scatter_ujy", "ea_applied"]
+# photometry.method fwdmodel: the method of the row; the segment photometry for comparison; the
+# forward model's formal error, noise factor and empty copies, the quasar's systematic (rotated
+# copies), its share of the target's footprint and free-amplitude diagnostic, the fit's chi2/dof,
+# shift, number of templates, neighbour light on the target, PSF FWHM, kernel and segment growth;
+# fwd_flag (bagpipes.drop_flagged_bands acts on it) and fwd_note. QSO_ and EA_COLUMNS stay empty on
+# forward-model rows.
+FWD_COLUMNS = ["method", "seg_fnu_ujy", "seg_fnu_ujy_err", "fwd_fnu_formal_err_ujy", "fwd_noise_factor",
+               "fwd_n_copies", "fwd_copy_median_ujy", "fwd_qso_sys_ujy", "fwd_n_rot", "fwd_rot_median_ujy",
+               "fwd_qso_frac", "fwd_qso_amp_free", "fwd_chi2n", "fwd_dx_arcsec", "fwd_dy_arcsec",
+               "fwd_n_templates", "fwd_neigh_frac", "fwd_psf_fwhm", "fwd_kernel", "fwd_grow_arcsec",
+               "fwd_note", "fwd_flag"]
+FWD_TEXT = ("method", "fwd_kernel", "fwd_note", "fwd_flag")
 COLUMNS = (["band", "label", "image", "segment_id", "npix", "bkg_per_pix", "flux", "flux_err",
             "mag_ab", "mag_ab_err", "a_lambda", "a_lambda_source", "mag_ab_dered",
-            "mag_ab_dered_err"] + FLUX_COLUMNS + ["dra_arcsec", "ddec_arcsec", "note"] + QSO_COLUMNS)
+            "mag_ab_dered_err"] + FLUX_COLUMNS + ["dra_arcsec", "ddec_arcsec", "note"] + QSO_COLUMNS
+           + EA_COLUMNS + FWD_COLUMNS)
 
 
 def deredden_flux(fnu, fnu_err, a_lambda):
@@ -35,10 +59,18 @@ def deredden_flux(fnu, fnu_err, a_lambda):
     return fnu * k, fnu_err * k
 
 
-def phot_row(band, res, seg_id, a_lambda, a_source, dra, ddec, qso=None):
-    """One phot_raw.csv row from a segment_photometry result (``qso``: the QSO_COLUMNS)."""
+def phot_row(band, res, seg_id, a_lambda, a_source, dra, ddec, qso=None, ea=None, fwd=None):
+    """One phot_raw.csv row from a segment_photometry result (``qso``: the QSO_COLUMNS; ``ea``:
+    the record of photometry.empty_aperture_correction; ``fwd``: the FWD_COLUMNS of a
+    forward-model row, ``res`` then holding its flux -- fwd_result)."""
     fnu_dered, fnu_dered_err = deredden_flux(res["fnu_ujy"], res["fnu_ujy_err"], a_lambda)
     qso = qso or {}
+    fwd = fwd or {"method": "segment", "seg_fnu_ujy": res["fnu_ujy"], "seg_fnu_ujy_err": res["fnu_ujy_err"]}
+    if ea:
+        f = res["fnu_per_cr"]
+        ea_vals = [ea["method"], ea["n"], ea["median"] * f, ea["scatter"] * f, bool(ea["applied"])]
+    else:
+        ea_vals = ["", 0, np.nan, np.nan, False]
     return OrderedDict([
         ("band", band.key), ("label", band.label), ("image", band.image),
         ("segment_id", seg_id), ("npix", res["npix"]), ("bkg_per_pix", res["bkg_per_pix"]),
@@ -49,7 +81,45 @@ def phot_row(band, res, seg_id, a_lambda, a_source, dra, ddec, qso=None):
         ("fnu_ujy", res["fnu_ujy"]), ("fnu_ujy_err", res["fnu_ujy_err"]),
         ("fnu_dered_ujy", fnu_dered), ("fnu_dered_ujy_err", fnu_dered_err),
         ("dra_arcsec", dra), ("ddec_arcsec", ddec), ("note", res["note"]),
-    ] + [(c, qso.get(c, "" if c in ("qso_flag", "qso_note") else np.nan)) for c in QSO_COLUMNS])
+    ] + [(c, qso.get(c, "" if c in ("qso_flag", "qso_note") else np.nan)) for c in QSO_COLUMNS]
+        + list(zip(EA_COLUMNS, ea_vals))
+        + [(c, fwd.get(c, "" if c in FWD_TEXT else np.nan)) for c in FWD_COLUMNS])
+
+
+def fwd_result(res, r, band, header):
+    """A copy of the segment_photometry result ``res`` with the forward model's flux (imgfwd
+    measure_band / measure_hst record ``r``, count rates) in its place."""
+    from markhor.photometry import ab_mag
+    out = dict(res)
+    k = res["fnu_per_cr"]
+    out["flux"], out["flux_err"] = float(r["cr"]), float(r["cr_err"])
+    out["mag_ab"], note = ab_mag(out["flux"], header, band.mag_method, band.zp)
+    out["mag_ab_err"] = 2.5 / math.log(10.0) * out["flux_err"] / out["flux"] if out["flux"] > 0 else np.nan
+    out["fnu_ujy"], out["fnu_ujy_err"] = out["flux"] * k, out["flux_err"] * k
+    out["npix"] = int(r["npix"])
+    out["bkg_per_pix"] = float(r.get("bkg_per_pix", res["bkg_per_pix"]))
+    out["note"] = "forward model; " + note
+    return out
+
+
+def fwd_columns(r, res_seg, fnu_per_cr, opts):
+    """The FWD_COLUMNS of a forward-model row (``r``: the imgfwd record; ``res_seg``: the segment
+    result kept for comparison)."""
+    k = fnu_per_cr
+    fit = r.get("fit")
+    row = {"method": "fwdmodel", "seg_fnu_ujy": res_seg["fnu_ujy"], "seg_fnu_ujy_err": res_seg["fnu_ujy_err"],
+           "fwd_n_copies": int(r["n_copies"]), "fwd_copy_median_ujy": r["copy_median"] * k,
+           "fwd_grow_arcsec": float(opts["grow_arcsec"]), "fwd_note": "; ".join(r.get("notes", [])),
+           "fwd_flag": "; ".join(r.get("flags", []))}
+    if fit is not None:
+        row.update({"fwd_fnu_formal_err_ujy": r["cr_err_formal"] * k, "fwd_noise_factor": r["noise_factor"],
+                    "fwd_qso_sys_ujy": r["qso_sys"] * k, "fwd_n_rot": r["n_rot"],
+                    "fwd_rot_median_ujy": r["rot_median"] * k, "fwd_qso_frac": r["qso_frac"],
+                    "fwd_qso_amp_free": r["qso_amp"], "fwd_chi2n": fit["chi2n"],
+                    "fwd_dx_arcsec": fit["dx"] * r["scale"], "fwd_dy_arcsec": fit["dy"] * r["scale"],
+                    "fwd_n_templates": fit["n_templates"], "fwd_neigh_frac": r["neigh_frac"],
+                    "fwd_psf_fwhm": r["fwhm"], "fwd_kernel": str(opts["kernel"])})
+    return row
 
 
 def qso_setup(ctx):
@@ -200,8 +270,29 @@ def run(ctx):
     source = cfg.reddening.source
     qso = qso_setup(ctx)
     qso_summary = {}
+    method = str(pcfg.method)
+    seg_ids = [int(i) for i in (cfg.hst_segmap.seg_ids or [])]
+    use_fwd = method == "fwdmodel" or (method == "auto" and bool(seg_ids))
+    tc = fopts = None
+    fwd_panels, fwd_sed, fwd_summary = [], [], {}
+    if use_fwd:
+        from markhor import imgfwd
+        fwd_offsets = offsets or load_offsets(ctx.require("astrometry", "offsets"))
+        tc = imgfwd.TargetContext(cfg, ctx.settings, fwd_offsets, seg_ids,
+                                  near_qso=bool(qso is not None and qso["applied"]))
+        fopts = pcfg.fwdmodel.to_dict()
+        fopts["grow_arcsec"] = float(cfg.hst_segmap.grow_arcsec or 0.0)
+        if qso is not None:
+            fopts["max_qso_frac"] = float(qso["cfg"].max_qso_frac)
+        ctx.log.info("forward model: HST segments %s grown %.2f\", %s kernel, %.1f\" fit radius%s", seg_ids,
+                     fopts["grow_arcsec"], fopts["kernel"], float(fopts["fit_radius_arcsec"]),
+                     ", quasar subtracted at its wing fit" if tc.near_qso else "")
+    elif ctx.product("fwd_plot").exists():
+        ctx.product("fwd_plot").unlink()
+    ea_cfg = pcfg.empty_apertures
+    ea_bands = set(cfg.band_keys) if list(ea_cfg.bands or []) == ["all"] else set(ea_cfg.bands or [])
     rows, stamps = [], []
-    for band in cfg.bands_list:
+    for i_band, band in enumerate(cfg.bands_list):
         data, header, wcs = load_image(band.image, band.hdu)
         dra, ddec = offsets.get(band.key, (0.0, 0.0)) if pcfg.apply_astrometry else (0.0, 0.0)
         # The segmentation map lives on the astrometric reference frame, and offsets.json
@@ -225,6 +316,19 @@ def run(ctx):
                 null = halo_null_test(data, wcs, seg_data, seg_wcs, res, model, local,
                                       clip_sigma=pcfg.bkg_clip_sigma)
                 add_null_error(res, null)
+        ea = None
+        if band.key in ea_bands:
+            ea = empty_aperture_correction(
+                res, header, band.mag_method, band.zp, np.random.default_rng([int(pcfg.bkg_seed), i_band]),
+                null=null, n=int(ea_cfg.n_copies), min_copies=int(ea_cfg.min_copies),
+                max_overlap=float(ea_cfg.max_overlap), subtract_median=bool(ea_cfg.subtract_median))
+            ctx.log.info("%-11s empty sky: %d copies (%s), median %+.4g uJy %s, scatter %.4g uJy as the error%s",
+                         band.key, ea["n"], ea["method"], ea["median"] * res["fnu_per_cr"],
+                         "subtracted" if ea["applied"] and ea_cfg.subtract_median else "not subtracted",
+                         ea["scatter"] * res["fnu_per_cr"], "" if ea["applied"] else " -- too few, not applied")
+        if qso is not None and qso["applied"]:
+            from markhor.astrometry import pixel_scale_arcsec
+            if model is not None:
                 frac, flag, qnote = qso_flags(res, band, header, data, model, qso["cfg"],
                                               pixel_scale_arcsec(wcs), null)
             else:
@@ -244,10 +348,14 @@ def run(ctx):
                          100 * frac, res["qso_var"] * fnu_per_cr, qrow["qso_null_n"], qrow["qso_null_std_ujy"],
                          qrow["qso_null_median_ujy"], qrow["qso_null_sym_ujy"], res["qso_sys_ujy"],
                          "  FLAG: " + flag if flag else "")
+        fwd = None
+        if use_fwd:
+            fwd, res, qrow, ea = forward_band(ctx, tc, band, data, header, wcs, res, qrow, ea, fopts, i_band,
+                                              fwd_panels, fwd_sed, fwd_summary)
         del data
         catalog_a = ctx.catalog["a_lambda"] if (source == "catalog" and band.a_lambda is None) else None
         a_lambda, a_source = galactic_extinction(band, source, catalog_a)
-        row = phot_row(band, res, seg_id, a_lambda, a_source, dra, ddec, qso=qrow)
+        row = phot_row(band, res, seg_id, a_lambda, a_source, dra, ddec, qso=qrow, ea=ea, fwd=fwd)
         rows.append(row)
         stamps.append((band, res))
         ctx.log.info("%-11s npix %5d  bkg %.4g +- %.4g  flux %.4g +- %.4g  AB %.4f +- %.4f  "
@@ -266,7 +374,12 @@ def run(ctx):
     table.to_csv(str(ctx.product("table")), index=False)
     plot_stamps(ctx.product("plot"), stamps, seg_id, cfg, size_arcsec, bool(pcfg.apply_astrometry),
                 log=ctx.log)
+    if use_fwd:
+        from markhor import fwdplots
+        fwdplots.target_page(ctx.product("fwd_plot"), cfg.name, fwd_panels, fwd_sed)
     return {"segment_id": seg_id, "aperture_arcsec": cfg.segmap.aperture_arcsec,
+            "method": "fwdmodel" if use_fwd else "segment",
+            "fwdmodel": fwd_summary if use_fwd else None,
             "qso_subtraction": None if qso is None else {"applied": qso["applied"],
                                                          "qso_sep_arcsec": round(qso["sep"], 2),
                                                          "bands": qso_summary},
@@ -275,6 +388,57 @@ def run(ctx):
             "mag_ab_dered": {r["band"]: round(float(r["mag_ab_dered"]), 4) for r in rows},
             "fnu_dered_ujy": {r["band"]: sig_figs(r["fnu_dered_ujy"]) for r in rows},
             "fnu_dered_ujy_err": {r["band"]: sig_figs(r["fnu_dered_ujy_err"]) for r in rows}}
+
+
+def forward_band(ctx, tc, band, data, header, wcs, res, qrow, ea, opts, i_band, panels, sed, summary):
+    """The forward model of one band (markhor.imgfwd): (FWD_COLUMNS, result, QSO_COLUMNS, EA record)
+    of the row. The segment result ``res`` becomes seg_fnu_ujy; a band the forward model cannot
+    measure keeps it, with fwd_flag set. ``panels``/``sed``/``summary`` collect the review page."""
+    from markhor import imgfwd
+    rng = np.random.default_rng([int(ctx.cfg.photometry.bkg_seed), 100 + i_band])
+    try:
+        r = imgfwd.measure_hst(tc, band, opts, rng) if band.space else \
+            imgfwd.measure_band(tc, band, data, header, wcs, opts, rng)
+    except Exception as exc:
+        why = "forward model failed ({}: {}); segment photometry kept".format(type(exc).__name__, exc)
+        ctx.log.warning("%s: %s", band.key, why)
+        summary[band.key] = {"flag": why}
+        sed.append((band.key, np.nan, np.nan, res["fnu_ujy"], res["fnu_ujy_err"]))
+        return ({"method": "segment", "seg_fnu_ujy": res["fnu_ujy"], "seg_fnu_ujy_err": res["fnu_ujy_err"],
+                 "fwd_flag": why}, res, qrow, ea)
+    k = res["fnu_per_cr"]
+    cols = fwd_columns(r, res, k, opts)
+    out = fwd_result(res, r, band, header)
+    ea_out = None
+    if band.space:                  # the grown segment's empty copies: their median and scatter applied
+        ea_out = {"method": "random", "n": int(r["n_copies"]), "median": r["copy_median"],
+                  "scatter": r["cr_err"], "applied": bool(np.isfinite(r["copy_median"]))}
+    else:
+        panels.append((band, r["fit"], r["scale"], out["fnu_ujy"], out["fnu_ujy_err"]))
+    sed.append((band.key, out["fnu_ujy"], out["fnu_ujy_err"], res["fnu_ujy"], res["fnu_ujy_err"]))
+    summary[band.key] = {"fnu_ujy": sig_figs(out["fnu_ujy"]), "fnu_ujy_err": sig_figs(out["fnu_ujy_err"]),
+                         "seg_fnu_ujy": sig_figs(res["fnu_ujy"]), "chi2n": sig_figs(cols.get("fwd_chi2n", np.nan), 3),
+                         "flag": cols["fwd_flag"]}
+    if band.space:
+        ctx.log.info("%-11s forward model: grown HST segment %.4g +- %.4g uJy (%d px; %d empty copies, median "
+                     "%+.4g uJy subtracted); segment photometry %.4g +- %.4g uJy", band.key, out["fnu_ujy"],
+                     out["fnu_ujy_err"], out["npix"], r["n_copies"], r["copy_median"] * k, res["fnu_ujy"],
+                     res["fnu_ujy_err"])
+    else:
+        qtxt = ""
+        if np.isfinite(r["qso_frac"]):
+            qtxt = "; quasar {:.2f}x the target in its footprint, systematic {:.4g} uJy ({} copies about it)".format(
+                r["qso_frac"], cols["fwd_qso_sys_ujy"], r["n_rot"])
+        ctx.log.info("%-11s forward model: %.4g +- %.4g uJy (formal %.4g x noise factor %.2f from %d empty copies%s), "
+                     "chi2/dof %.2f, shift (%+.2f, %+.2f)\", "
+                     "%d templates, neighbours %.0f%% of the target, PSF FWHM %.2f\"; segment photometry %.4g "
+                     "+- %.4g uJy%s%s", band.key, out["fnu_ujy"], out["fnu_ujy_err"], cols["fwd_fnu_formal_err_ujy"],
+                     r["noise_factor"], r["n_copies"], qtxt, cols["fwd_chi2n"],
+                     cols["fwd_dx_arcsec"], cols["fwd_dy_arcsec"], cols["fwd_n_templates"],
+                     100 * cols["fwd_neigh_frac"], cols["fwd_psf_fwhm"], res["fnu_ujy"], res["fnu_ujy_err"],
+                     "  note: " + cols["fwd_note"] if cols["fwd_note"] else "",
+                     "  FLAG: " + cols["fwd_flag"] if cols["fwd_flag"] else "")
+    return cols, out, None, ea_out
 
 
 def snr(f, err):

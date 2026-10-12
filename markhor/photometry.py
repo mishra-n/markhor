@@ -253,6 +253,76 @@ def segment_photometry(data, header, wcs, seg_data, seg_wcs, seg_id, ra, dec, si
             "qso_sys_ujy": qso_sys * fnu_factor, "qso_var": qso_sys, "fnu_per_cr": fnu_factor}
 
 
+def empty_copies(res, rng, n=60, max_overlap=0.05, return_offsets=False):
+    """Count rates of up to ``n`` copies of the target's segment on empty sky in the cutout of
+    a segment_photometry result, measured as the target (its background per pixel), at random
+    non-overlapping positions that touch no segment by more than ``max_overlap`` (the occupied
+    part is replaced by the mean of the rest). With ``return_offsets`` also their (dy, dx)."""
+    cut, mask = np.asarray(res["cut"], dtype=float), res["mask"]
+    occupied = ~res["bkg_mask"] | ~np.isfinite(cut)          # every segment, the target included
+    ys, xs = np.nonzero(mask)
+    ny, nx = cut.shape
+    hy, hx = ys.max() - ys.min() + 1, xs.max() - xs.min() + 1
+    # candidate offsets on a grid half a segment apart, in random order
+    oy = np.arange(-ys.min(), ny - ys.max(), max(1, hy // 2))
+    ox = np.arange(-xs.min(), nx - xs.max(), max(1, hx // 2))
+    cand = np.array([(dy, dx) for dy in oy for dx in ox])
+    rng.shuffle(cand)
+    out, shifts = [], []
+    taken = np.zeros(cut.shape, bool)
+    for dy, dx in cand:
+        py, px = ys + dy, xs + dx
+        if (mask[py, px]).any() or taken[py, px].any():
+            continue
+        if occupied[py, px].mean() > max_overlap:
+            continue
+        good = ~occupied[py, px]
+        out.append(float(np.sum(cut[py[good], px[good]] - res["bkg_per_pix"]) * res["conv"] * ys.size / good.sum()))
+        shifts.append((int(dy), int(dx)))
+        taken[py, px] = True
+        if len(out) >= n:
+            break
+    return (np.asarray(out), shifts) if return_offsets else np.asarray(out)
+
+
+def empty_aperture_correction(res, header, mag_method, zp, rng, null=None, n=60, min_copies=12,
+                              max_overlap=0.05, subtract_median=True):
+    """The segment flux and its error from copies of the segment on empty sky (``res`` updated in
+    place; returns the record). The flux error is the copies' robust scatter -- the per-pixel
+    sky scatter times sqrt(npix) misses correlated noise, by 2.7x in the HST drizzles -- and
+    their median, the bias the background estimate leaves (the median sky of a deep image sits
+    below its mean), is subtracted, its uncertainty (1.2533 scatter / sqrt(n)) added. Near a
+    quasar the rotated copies of halo_null_test (``null``) are used: their scatter is already in
+    the error (add_null_error), only the median is taken off. Fewer than ``min_copies`` (6 for
+    rotated copies): nothing is changed."""
+    if null is not None:
+        f, method = np.asarray(null["fluxes"]), "rotated about the quasar"
+    else:
+        f, method = empty_copies(res, rng, n=n, max_overlap=max_overlap), "random in the cutout"
+    rec = {"method": method, "n": int(f.size), "median": np.nan, "scatter": np.nan, "applied": False}
+    # rotated copies are few by construction (non-overlapping at the target's radius): the null
+    # test's own minimum holds, the median's uncertainty enters the error
+    if f.size < (min(min_copies, 6) if null is not None else min_copies):
+        return rec
+    med = float(np.median(f))
+    sc = float(1.4826 * np.median(np.abs(f - med)))
+    rec.update(median=med, scatter=sc, applied=True)
+    fnu_factor = res["fnu_per_cr"]
+    err_med = 1.2533 * sc / math.sqrt(f.size) if subtract_median else 0.0
+    if null is None:
+        err = math.hypot(sc, err_med)
+    else:
+        err = math.hypot(res["fnu_ujy_err"] / fnu_factor, err_med)
+    cr = res["flux"] - (med if subtract_median else 0.0)
+    mag, info = ab_mag(cr, header, mag_method, zp)
+    res.update(flux=cr, fnu_ujy=cr * fnu_factor, fnu_ujy_err=err * fnu_factor, mag_ab=mag,
+               flux_err=err if cr > 0 else np.nan,
+               mag_ab_err=2.5 / np.log(10.0) * err / cr if cr > 0 else np.nan)
+    res["note"] = res["note"] + "; empty-sky errors ({} copies{})".format(
+        f.size, ", median subtracted" if subtract_median else "")
+    return rec
+
+
 def halo_null_test(data, wcs, seg_data, seg_wcs, res, qso, local_bkg_arcsec, clip_sigma=2.5,
                    step_deg=15.0, max_overlap=0.05, min_apertures=6):
     """Copies of the target's segment at the same distance from the quasar, rotated about it in

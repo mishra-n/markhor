@@ -60,6 +60,10 @@ hst_segmap:
   file: null
   seg_ids: []
   action: null            # accept | merge (as reviewed)
+  grow_arcsec: 0.0     # HST segments grown into free sky for the forward model. Go/no-go 3 (2026-10-11) chose
+                       # 0.8" for CUBS (figures/fwdphot/phase3_grow_summary.md); set with photometry.method at
+                       # Phase 5 (hst_segmap is in the photometry and spectrum config keys: setting it now
+                       # would rerun every target for nothing)
 
 # One entry per image. Keys:
 #   key            unique band id used everywhere (e.g. g, F814W_HST)
@@ -126,7 +130,7 @@ photometry:
   # factor max T unless the curve is peak-normalised (0.44 for the ACS F814W throughput).
   emline_norm: photon
   peg:
-    enabled: true
+    enabled: true         # true | false | auto (off for forward-modelled rows, which are total fluxes)
     reference: null       # space band pegged to (e.g. F814W_HST). null disables the peg and its check.
     via: null             # ground band compared against it (e.g. i)
     apply_to: ground      # ground (every non-space band) | [band keys]
@@ -157,6 +161,32 @@ photometry:
   # when the quasar light exceeds max_qso_frac of the flux (or the variant spread exceeds
   # max_variant_spread of it) and too few copies fit to check the subtraction. Otherwise those two
   # fractions are only noted (qso_note): the error already carries them.
+  # segment: the target's segment summed in every band (the ground composite map reprojected).
+  # fwdmodel: the ground bands fitted with the HST F814W templates of the target and its neighbours
+  # convolved with each band's PSF kernel (markhor.imgfwd; markhor field band-psf), F814W the grown
+  # HST segment; needs a reviewed hst_segmap. auto: fwdmodel where a reviewed hst_segmap exists.
+  method: segment
+  fwdmodel:
+    fit_radius_arcsec: 5.0
+    margin_arcsec: 3.0
+    kernel: matched       # matched | direct | moffat (markhor.bandpsf; matched passed the kernel tests)
+    max_shift_arcsec: 0.25
+    shift_step_arcsec: 0.05
+    n_copies: 60
+    min_copies: 20        # below: the noise factor from chi2/dof (fwd_note)
+    max_chi2n: 2.5        # fwd_flag above this
+    also_segment: true    # keep the segment photometry as seg_fnu_ujy
+  # Copies of the target's segment on empty sky, measured as the target, for these bands ([all]
+  # for every band): their robust scatter becomes the flux error (the sky scatter x sqrt(npix)
+  # misses correlated noise: 2.7x for the HST drizzles, 1.2-1.6x on the ground) and their median,
+  # the bias the background estimate leaves (+8% median in F814W), is subtracted. Near a quasar
+  # the rotated copies of qso_subtraction are used. scripts/phot_empty_apertures.py: the survey.
+  empty_apertures:
+    bands: []
+    n_copies: 60
+    min_copies: 12
+    max_overlap: 0.05     # a copy may touch other segments by this fraction of its pixels
+    subtract_median: true
   qso_subtraction:
     method: none          # none | psf
     max_sep_arcsec: 16.0
