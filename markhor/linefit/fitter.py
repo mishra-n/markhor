@@ -196,20 +196,22 @@ class LineFitter(object):
         return sampler
 
 
-def fit_mask(cfg, wave, flux, err, model):
+def fit_mask(cfg, wave, flux, err, model, props=None):
     """Pixels used by the likelihood, plus the individual masks for reporting/plots."""
     lc = cfg.lines
+    props = props or L.spectrum_props(cfg)
     valid = L.valid_pixels(flux, err)
-    notch = L.notch_mask(wave, cfg.muse.notch)
-    sky = L.sky_mask(wave, L.sky_in_medium(lc.sky_lines, cfg.muse.wave_medium), lc.sky_half_width)
+    notch = L.notch_mask(wave, props.notch)
+    sky = L.sky_mask(wave, L.sky_in_medium(lc.sky_lines, props.medium), lc.sky_half_width)
     inwin = model.in_windows(wave)
     return valid & ~notch & ~sky & inwin, {"valid": valid, "notch": notch, "sky": sky,
                                            "window": inwin}
 
 
-def fit_spectrum(cfg, wave, flux, err, log=None):
+def fit_spectrum(cfg, wave, flux, err, log=None, props=None):
     """Select lines, build the model, maximise the likelihood and run emcee.
 
+    ``props`` (lines.spectrum_props): the spectrum's medium, LSF and notch; default cfg.muse's.
     Returns a dict with the spec, the selection, masks, the ML solution and the
     post-burn-in, thinned samples (see markhor.linefit.outputs for the products).
     """
@@ -219,15 +221,16 @@ def fit_spectrum(cfg, wave, flux, err, log=None):
     wave = np.asarray(wave, dtype=float)
     flux = np.asarray(flux, dtype=float)
     err = np.asarray(err, dtype=float)
-    z, medium = cfg.z, cfg.muse.wave_medium
+    props = props or L.spectrum_props(cfg)
+    z, medium = cfg.z, props.medium
 
-    selected, dropped = L.selection_from_config(cfg, wave, flux, err)
+    selected, dropped = L.selection_from_config(cfg, wave, flux, err, props)
     # with an explicit lines.fit list, "dropped" holds warnings about lines that are kept
     notes = {k: v for k, v in dropped.items() if k in selected}
     dropped = dict((k, v) for k, v in dropped.items() if k not in selected)
     valid = L.valid_pixels(flux, err)
     flux_scale = float(np.max(np.abs(flux[valid])))
-    kw = dict(z=z, medium=medium, lsf=cfg.muse.lsf,
+    kw = dict(z=z, medium=medium, lsf=props.lsf,
               continuum_half_width=float(lc.continuum_half_width),
               tie_widths=bool(lc.tie_widths), sigma_v_bounds=[float(b) for b in lc.sigma_v_bounds],
               dz_bound=float(lc.dz_bound), flux_scale=flux_scale)
@@ -235,7 +238,7 @@ def fit_spectrum(cfg, wave, flux, err, log=None):
         if not selected:
             raise RuntimeError("no emission line can be fitted (dropped: {})".format(dict(dropped)))
         spec = build_spec(selected, **kw)
-        mask, masks = fit_mask(cfg, wave, flux, err, LineModel(spec))
+        mask, masks = fit_mask(cfg, wave, flux, err, LineModel(spec), props)
         empty = [n for n in selected
                  if not (mask & (np.abs(wave - L.observed_wavelength(n, z, medium)) <= 5.0)).any()]
         if not empty:

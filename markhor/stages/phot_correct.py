@@ -62,7 +62,10 @@ def emission_lines(ctx, table, curves):
     corr_err = np.zeros(len(table))
     ew_band = np.zeros(len(table))
     method = np.array(["ew"] * len(table), dtype=object)
-    if ctx.cfg.photometry.emline_correction:
+    from markhor.registry import applicable
+    if ctx.cfg.photometry.emline_correction and not applicable("linefit", ctx.cfg):
+        ctx.log.info("no spectrum (spectrum_source none): no emission-line correction")
+    elif ctx.cfg.photometry.emline_correction:
         import pandas as pd
         ews = pd.read_csv(str(ctx.require("linefit", "ews")), float_precision="round_trip")
         good = np.isfinite(ews["ew_obs"]) & np.isfinite(ews["wave_obs"])
@@ -74,6 +77,13 @@ def emission_lines(ctx, table, curves):
         ctx.log.info("emission lines: %s", ", ".join("{} {:.1f} A (EW {:.2f} A)".format(
             r.line, r.wave_obs, r.ew_obs) for r in ews.itertuples()))
         has_flux = "fnu_ujy" in table.columns and "flux" in ews.columns
+        line_flux = ews["flux"].values if "flux" in ews.columns else None
+        from markhor.registry import spectrum_source
+        if has_flux and spectrum_source(ctx.cfg) == "slit" and str(ctx.cfg.slit.get("flux", "relative")) == "relative":
+            # the cap compares line fluxes with the photometry; a relative slit spectrum's would need its
+            # continuum for the scale, which is used nowhere (user, 2026-10-12): EW-based correction only
+            ctx.log.info("slit spectrum (relative flux): EW-based line correction without the flux-based cap")
+            has_flux = False
         for i, band in enumerate(table["band"]):
             corr[i], corr_err[i], ew_band[i] = emission_line_correction(
                 curves[band], ews["wave_obs"].values, ews["ew_obs"].values, ew_err,
@@ -81,7 +91,7 @@ def emission_lines(ctx, table, curves):
             if not has_flux or corr[i] <= 0:
                 continue
             r_ew = 10.0 ** (corr[i] / 2.5) - 1.0
-            r_flux = line_flux_ratio(curves[band], ews["wave_obs"].values, ews["flux"].values,
+            r_flux = line_flux_ratio(curves[band], ews["wave_obs"].values, line_flux,
                                      table["fnu_ujy"].iloc[i])
             if np.isfinite(r_flux) and r_ew > EW_CAP_FACTOR * r_flux and r_ew - r_flux > EW_CAP_MARGIN:
                 new = 2.5 * np.log10(1.0 + r_flux)

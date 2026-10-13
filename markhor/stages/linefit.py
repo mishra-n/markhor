@@ -7,6 +7,7 @@ linefit_summary.json, linefit.pdf and corner.pdf (see markhor.linefit).
 import numpy as np
 from astropy.io import fits
 
+from markhor.lines import spectrum_props
 from markhor.linefit import outputs, plots
 from markhor.linefit.fitter import fit_spectrum
 
@@ -23,13 +24,17 @@ def read_spectrum(path):
 def run(ctx):
     cfg = ctx.cfg
     wave, flux, err, hdr = read_spectrum(ctx.require("spectrum", "spectrum"))
-    medium = cfg.muse.wave_medium
-    spec_medium = {"air": "air", "vac": "vacuum"}.get(str(hdr.get("AIRORVAC", "")).strip())
-    if spec_medium and spec_medium != medium:
-        raise RuntimeError("spectrum_1d.fits is in {} wavelengths but muse.wave_medium is {}".format(
-            spec_medium, medium))
+    props = spectrum_props(cfg, hdr)
+    if str(hdr.get("SPECSRC", "")).strip() != "slit":
+        medium = cfg.muse.wave_medium
+        spec_medium = {"air": "air", "vac": "vacuum"}.get(str(hdr.get("AIRORVAC", "")).strip())
+        if spec_medium and spec_medium != medium:
+            raise RuntimeError("spectrum_1d.fits is in {} wavelengths but muse.wave_medium is {}".format(
+                spec_medium, medium))
+    else:
+        ctx.log.info("slit spectrum: %s wavelengths, LSF %s, no notch", props.medium, props.lsf)
 
-    res = fit_spectrum(cfg, wave, flux, err, log=ctx.log)
+    res = fit_spectrum(cfg, wave, flux, err, log=ctx.log, props=props)
 
     outputs.write_chain(ctx.product("chain"), res, cfg)
     ews = outputs.ew_table(res)

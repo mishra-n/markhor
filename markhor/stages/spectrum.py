@@ -44,6 +44,10 @@ def run(ctx):
     sp = cfg.spectrum
     z = cfg.z
     t0 = time.time()
+    from markhor.registry import spectrum_source
+    if spectrum_source(cfg) == "slit":
+        from markhor import slitspec
+        return slitspec.run_stage(ctx)
     if sp.extraction == "fwdmodel":
         from markhor import fwdmodel
         return fwdmodel.run_stage(ctx)

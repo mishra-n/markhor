@@ -61,7 +61,7 @@ MAG_METHODS = {"zeropoint", "photflam", "header_zp"}
 BAND_DROP = "drop"
 
 # Band keys resolved to paths.
-PATH_FIELDS = ["muse.cube", "segmap.file"]
+PATH_FIELDS = ["muse.cube", "segmap.file", "slit.file", "slit.aux_file"]
 BAND_PATH_FIELDS = ["image", "filter_curve"]
 
 
@@ -520,6 +520,23 @@ def load_config(path):
         errors.append("photometry.peg.enabled must be true, false or auto")
     if data["photometry"]["peg"]["check"].get("on_fail") not in ("warn", "error"):
         errors.append("photometry.peg.check.on_fail must be 'warn' or 'error'")
+    src = data.get("spectrum_source")
+    if src not in ("muse", "slit", "none"):
+        errors.append("spectrum_source must be 'muse', 'slit' or 'none'")
+    elif src != "muse":
+        if src == "slit" and not data["slit"].get("file"):
+            errors.append("spectrum_source 'slit' needs slit.file")
+        if src == "slit" and data["slit"].get("format") not in ("spec1d", "1dspec", "cosmos", "desi"):
+            errors.append("slit.format must be 'spec1d', '1dspec', 'cosmos' or 'desi'")
+        if data["bagpipes"].get("use_spectrum"):
+            errors.append("spectrum_source '{}' needs bagpipes.use_spectrum: false (a slit spectrum is "
+                          "calibrated against the photometric fit, not fitted)".format(src))
+        if (data["bagpipes"].get("lines_in_sed") or {}).get("enabled"):
+            errors.append("spectrum_source '{}' needs bagpipes.lines_in_sed.enabled: false".format(src))
+        if data["calib_lines"].get("source") != "linefit":
+            errors.append("spectrum_source '{}' needs calib_lines.source: linefit".format(src))
+    if data["slit"].get("flux") not in ("relative", "absolute"):
+        errors.append("slit.flux must be 'relative' or 'absolute'")
 
     if errors:
         raise ConfigError("{}:\n  - {}".format(path, "\n  - ".join(errors)))

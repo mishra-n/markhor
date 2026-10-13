@@ -140,11 +140,18 @@ def lsf_sigma(wave, lsf="muse_udf"):
 
     muse_udf: FWHM = 5.866e-8 lam^2 - 9.187e-4 lam + 6.04 (Bacon et al. 2017), the
     polynomial the pre-markhor fitter used (spectrometry/utils.py get_sigma).
+    fwhm_poly:c0,c1[,c2...]: FWHM = sum_k c_k (lam/1000 - 7)^k, a slit spectrum's LSF measured
+    on its sky lines (markhor.slitspec; a string, so it round-trips through chain.npz).
     """
-    if lsf != "muse_udf":
-        raise ValueError("unknown LSF '{}'".format(lsf))
     wave = np.asarray(wave, dtype=float)
-    return (5.866e-8 * wave ** 2 - 9.187e-4 * wave + 6.04) / 2.355
+    if lsf == "muse_udf":
+        return (5.866e-8 * wave ** 2 - 9.187e-4 * wave + 6.04) / 2.355
+    if isinstance(lsf, str) and lsf.startswith("fwhm_poly:"):
+        coefs = [float(c) for c in lsf[len("fwhm_poly:"):].split(",")]
+        x = wave / 1000.0 - 7.0
+        fwhm = sum(c * x ** k for k, c in enumerate(coefs))
+        return np.maximum(fwhm, 0.1) / 2.3548
+    raise ValueError("unknown LSF '{}'".format(lsf))
 
 
 # ---------------------------------------------------------------------------
@@ -236,18 +243,39 @@ def select_lines(wave, flux, err, z, medium="air", candidates=None, exclude=(),
     return fit, dropped
 
 
-def selection_from_config(cfg, wave, flux, err):
-    """Apply ``select_lines`` with the target's `lines` and `muse` settings.
+class SpectrumProps(object):
+    """What the line fit takes from the spectrum: wavelength medium, LSF and notch. A MUSE
+    spectrum takes them from cfg.muse; a slit spectrum (header SPECSRC = slit) from its header."""
+
+    def __init__(self, medium, lsf, notch):
+        self.medium, self.lsf, self.notch = medium, lsf, notch
+
+    def __repr__(self):
+        return "SpectrumProps({}, {}, {})".format(self.medium, self.lsf, self.notch)
+
+
+def spectrum_props(cfg, header=None):
+    header = header or {}
+    if str(header.get("SPECSRC", "")).strip() == "slit":
+        medium = {"air": "air", "vac": "vacuum"}[str(header["AIRORVAC"]).strip()]
+        return SpectrumProps(medium, str(header["LSF"]).strip(), None)
+    return SpectrumProps(cfg.muse.wave_medium, cfg.muse.lsf, cfg.muse.notch)
+
+
+def selection_from_config(cfg, wave, flux, err, props=None):
+    """Apply ``select_lines`` with the target's `lines` and `muse` settings (or the spectrum's
+    own medium and notch: ``props``, spectrum_props).
 
     With ``lines.fit`` set to an explicit list, the list is used as given (after a
     coverage check that only warns via the ``dropped`` dict).
     """
     lines_cfg = cfg.lines
+    props = props or spectrum_props(cfg)
     kwargs = dict(
-        z=cfg.z, medium=cfg.muse.wave_medium,
+        z=cfg.z, medium=props.medium,
         exclude=list(lines_cfg.exclude or []),
-        notch=cfg.muse.notch, notch_margin=lines_cfg.notch_margin,
-        sky_lines=sky_in_medium(lines_cfg.sky_lines, cfg.muse.wave_medium),
+        notch=props.notch, notch_margin=lines_cfg.notch_margin,
+        sky_lines=sky_in_medium(lines_cfg.sky_lines, props.medium),
         sky_half_width=lines_cfg.sky_half_width,
         edge_margin=lines_cfg.edge_margin,
     )

@@ -18,11 +18,13 @@ from pathlib import Path
 from markhor.config import load_config, load_settings
 from markhor.layout import Layout, guard_write
 from markhor.manifest import code_hash, freshness, now, read_manifest
-from markhor.registry import STAGES, downstream_closure, get_stage, upstream_closure
+from markhor.registry import (STAGES, applicable, config_keys, downstream_closure, get_stage,
+                              upstream_closure)
 from markhor.stage import stage_code_files, stage_inputs
 
 LOCK_NAME = ".lock"
 EXIT_LOCKED = 3          # `markhor run` exit code when another run holds the target's lock
+NOT_APPLICABLE = "n/a"   # status of a stage with nothing to do for the target (registry.applicable)
 
 
 class TargetLocked(RuntimeError):
@@ -126,9 +128,10 @@ def _select(stages=None, from_stage=None, until=None, with_deps=False):
 
 
 def stage_state(name, cfg, settings, layout):
-    spec = get_stage(name)
     manifest = read_manifest(layout.manifest(name, create_dir=False))
-    fresh, reason = freshness(manifest, cfg.section_hash(spec.config_keys),
+    if not applicable(name, cfg):
+        return manifest, True, NOT_APPLICABLE, False
+    fresh, reason = freshness(manifest, cfg.section_hash(config_keys(name, cfg)),
                               stage_inputs(name, cfg, settings, layout))
     code_changed = (manifest is not None
                     and manifest.get("code_hash") != code_hash(stage_code_files(name)))
@@ -159,14 +162,22 @@ def run(target, stages=None, force=False, from_stage=None, until=None, with_deps
 
 
 def _run_stages(names, cfg, settings, layout, force, dry_run, keep_going):
-    failed = []
+    failed, blocked = [], set()
     for name in names:
         spec = get_stage(name)
         if failed and not keep_going:
             print("  {:<13} skipped (an earlier stage failed)".format(name))
             continue
-        if any(d in failed for d in spec.deps):
+        if any(d in failed or d in blocked for d in spec.deps):
+            # blocked: under --keep-going a stage whose dependency failed or was itself skipped
+            # must not run on that dependency's stale products, nor must anything after it
+            blocked.add(name)
             print("  {:<13} skipped (dependency failed)".format(name))
+            continue
+        if not applicable(name, cfg):
+            print("  {:<13} n/a (spectrum_source {})".format(name, cfg.get("spectrum_source")))
+            if not dry_run:
+                _record_not_applicable(name, cfg, layout)
             continue
         _, fresh, reason, code_changed = stage_state(name, cfg, settings, layout)
         if fresh and not force:
@@ -182,6 +193,21 @@ def _run_stages(names, cfg, settings, layout, force, dry_run, keep_going):
             failed.append(name)
             print("  {:<13} FAILED (exit {}) -- see {}".format(name, rc, layout.log(name)))
     return 1 if failed else 0
+
+
+def _record_not_applicable(name, cfg, layout):
+    """An n/a manifest for a stage with nothing to do for this target, and no products: any left
+    from an earlier configuration (e.g. a spectrum since withdrawn) would be read downstream."""
+    from markhor.layout import PRODUCTS
+    from markhor.manifest import write_manifest
+    for key in sorted(PRODUCTS[name]):
+        p = layout.product(name, key, create_dir=False)
+        if p.is_file():
+            guard_write(p, layout).unlink()
+    write_manifest(layout.manifest(name), {
+        "stage": name, "target": cfg.name, "config_file": cfg.source, "status": NOT_APPLICABLE,
+        "reason": "spectrum_source {}".format(cfg.get("spectrum_source")), "started": now(),
+        "finished": now(), "seconds": 0.0, "outputs": []})
 
 
 def _launch(name, cfg, settings, layout):

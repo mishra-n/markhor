@@ -264,7 +264,10 @@ def fit_instructions_from_config(cfg, use_spectrum=None, settings=None):
     if use_spectrum:
         fi["calib"] = calib_instructions(bp.calib.to_dict())
     else:
+        # without a spectrum the noise component (it scales the spectrum's errors) would only add
+        # prior-only parameters to the sampler
         fi.pop("calib", None)
+        fi.pop("noise", None)
     block = (settings or {}).get("lines_in_sed")
     if block:
         from markhor.sed import elines

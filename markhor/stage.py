@@ -15,7 +15,7 @@ from markhor.config import MARKHOR_ROOT, load_config, load_settings
 from markhor.context import Context
 from markhor.layout import Layout, PRODUCTS
 from markhor.manifest import code_hash, fingerprint, now, write_manifest
-from markhor.registry import external_inputs, get_stage, upstream_products
+from markhor.registry import config_keys, external_inputs, get_stage, upstream_products
 
 
 def stage_code_files(stage_name):
@@ -48,15 +48,15 @@ def manifest_record(stage_name, cfg, settings, layout):
     do not decide freshness: ``config_hash`` covers what they contribute to the merged
     config, so a change there that matters to the stage already makes it stale.
     """
-    spec = get_stage(stage_name)
+    keys = config_keys(stage_name, cfg)
     raw = cfg.raw
     return {
         "stage": stage_name,
         "target": cfg.name,
         "config_file": cfg.source,
         "includes": [fingerprint(p) for p in cfg.includes],
-        "config_hash": cfg.section_hash(spec.config_keys),
-        "config": {k: _dotted(raw, k) for k in spec.config_keys},
+        "config_hash": cfg.section_hash(keys),
+        "config": {k: _dotted(raw, k) for k in keys},
         "inputs": [fingerprint(p) for p in stage_inputs(stage_name, cfg, settings, layout)],
         "code_hash": code_hash(stage_code_files(stage_name)),
         "python": sys.executable,

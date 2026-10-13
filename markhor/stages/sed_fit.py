@@ -37,7 +37,7 @@ def run(ctx):
         if key in bp.fit_instructions:
             log.warning("bagpipes.fit_instructions.%s is replaced by markhor's", key)
     if spec_fits is None and "noise" in bp.fit_instructions:
-        log.warning("no spectrum is fitted, so the `noise` component only adds prior-only parameters")
+        log.info("no spectrum is fitted: the `noise` component is left out of the fit")
     if settings["seed"] < 0:
         log.warning("bagpipes.seed < 0: MultiNest seeds from the clock, the fit is not reproducible")
 

@@ -271,6 +271,40 @@ spectrum:
   # at the strong lines (the value is always recorded in the stage summary).
   bkg_fraction_warn: 0.25
 
+# Where the target's spectrum comes from: muse (the cube above; the default) | slit (an LDSS3, IMACS
+# or DESI 1-D spectrum: the `slit` block, markhor.slitspec) | none (photometry only: no emission
+# lines; the spectrum, linefit, calib_lines, sfr and ism stages are n/a). spectrum_source, slit and
+# slit_calib are top-level sections that a MUSE target's stages never hash (registry.config_keys),
+# so adding them reran nothing.
+spectrum_source: muse
+
+# spectrum_source: slit -- the 1-D slit spectrum, read in place (markhor.slitspec). `markhor sample
+# init` writes this block from the slit sample's spectrum locator.
+slit:
+  file: null              # the spectrum file, or the zip archive that holds it (then `member`)
+  member: null            # the file's path inside the zip archive (read in place, never extracted)
+  aux_file: null          # the same object's 6-plane 1dspec image (SKY plane, header), or null
+  format: null            # spec1d (redshift-tool table) | 1dspec (6-plane image) | cosmos (multi-slit) | desi
+  object: null            # format cosmos: the slit's OBJnnn value (the catalogue ID)
+  instrument: null        # LDSS3 | IMACS_150l | IMACS_200l | DESI
+  mask: null              # the slit mask (provenance)
+  medium: vacuum          # wavelength medium of the reduction (the CUBS arc line lists are vacuum)
+  flux: relative          # relative (sensitivity-corrected, arbitrary scale) | absolute (erg/s/cm2/A)
+  trusted_range: null     # [lo, hi] observed Angstrom; null: the instrument's (markhor.slitspec.INSTRUMENTS)
+  heliocentric: auto      # auto: corrected when the header gives the date and site | none
+  telluric: mask          # mask: the A and B bands get no weight in relative spectra | none
+  sky_residual_frac: 0.05 # this fraction of the sky spectrum is added to the error in quadrature
+  lsf_fwhm: null          # LSF FWHM [A] when no sky lines can be measured; null: the instrument's
+  lsf_floor: 0.6          # the line fit's LSF may be this fraction of the sky-line FWHM (compact sources)
+
+# spectrum_source: slit -- the flux scale of the slit lines (markhor.sed.slitcal, in sed_products): their
+# EWs (linefit's local baselines under the lines) x the photometry-only bagpipes model continuum, one scale
+# per posterior sample so the line ratios stay the spectrum's. The slit continuum is fitted nowhere (user,
+# 2026-10-12). Written to calib_samples.npz as an order-0 calibration.
+slit_calib:
+  min_snr: 3.0            # the stage fails when the scale is measured below this S/N
+  seed: 7
+
 lines:
   fit: auto               # auto | [line names]
   exclude: []             # removed from the auto list

@@ -206,7 +206,9 @@ def draw_sed_panel(ax, d, *, label_fs=30, tick_fs=30, legend_fs=30, ms_scale=1.0
             else:
                 ax.scatter(bw[valid_bw], d["model_at_bw"][valid_bw] / scale, marker="s",
                            color="grey", s=20 * ms_scale ** 2, alpha=0.35, zorder=6)
-        label_bin = r"Spectrum ({}$\mathrm{{\AA}}$ binned)".format(int(d["bin_width"]))
+        # a slit spectrum (spectrum_source slit) is labelled as such; MUSE's keeps "Spectrum"
+        what = "Slit spectrum" if str(d.get("spec_label", "")).startswith("slit") else "Spectrum"
+        label_bin = r"{} ({}$\mathrm{{\AA}}$ binned)".format(what, int(d["bin_width"]))
         ax.errorbar(bw, bf / scale, yerr=be / scale, fmt="s", color="black",
                     ms=5 * ms_scale, capsize=3 * ms_scale, zorder=10, label=label_bin)
 

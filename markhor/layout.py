@@ -29,6 +29,7 @@ PRODUCTS = {
         "masks_plot": "contamination_masks.pdf",
         "qso_model": "qso_model.npz",
         "qso_plot": "qsosub.pdf",
+        "slit_plot": "slit_spectrum.pdf",         # spectrum_source slit (markhor.slitspec)
     },
     "linefit": {
         "chain": "chain.npz",
@@ -54,6 +55,7 @@ PRODUCTS = {
         "posteriors": "sed_posteriors.npz",
         "absorption": "stellar_absorption.npz",
         "lines": "sed_lines.npz",
+        "slit_calib_plot": "slit_calib.pdf",      # spectrum_source slit (markhor.sed.slitcal)
     },
     "calib_lines": {
         "table": "line_fluxes.csv",

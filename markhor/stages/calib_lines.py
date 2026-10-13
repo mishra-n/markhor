@@ -201,7 +201,7 @@ def _write(ctx, lines, draws, wave_obs, wave_vac, tied_to, outside, ew_abs, meth
              tied_to=np.array(tied_to), wave_obs_vac=wave_vac, domain=np.asarray(domain),
              cosmology=np.array(str(cfg.cosmology)), **_source(cfg, np.array))
     for row in table.itertuples():
-        ctx.log.info("%-11s calib %.4f  F = %.4e (%.4e-%.4e)  log L = %.3f (%.3f-%.3f)  S/N %.1f",
+        ctx.log.info("%-11s calib %.4g  F = %.4e (%.4e-%.4e)  log L = %.3f (%.3f-%.3f)  S/N %.1f",
                      row.line, row.calib_p50, row.flux_p50, row.flux_p16, row.flux_p84,
                      row.loglum_p50, row.loglum_p16, row.loglum_p84, row.snr)
     return table
@@ -290,7 +290,9 @@ def run_linefit(ctx):
     n_draws = int(cfg.calib_lines.n_draws)
 
     wave_vac = np.array([observed_wavelength(n, z, "vacuum") for n in lines])
-    wave_obs = np.array([observed_wavelength(n, z, cfg.muse.wave_medium) for n in lines])
+    # wave_obs in the fitted spectrum's medium: the chain's (a slit spectrum is vacuum), else the cube's
+    medium = str(chain["medium"]) if "medium" in chain else cfg.muse.wave_medium
+    wave_obs = np.array([observed_wavelength(n, z, medium) for n in lines])
     # A constant calibration (order 0, e.g. a fit without one) has no meaningful domain.
     outside = [n for n, w in zip(lines, wave_vac)
                if coefs.shape[1] > 1 and not domain[0] <= w <= domain[1]]

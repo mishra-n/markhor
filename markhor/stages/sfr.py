@@ -284,6 +284,9 @@ def run(ctx):
     sed = SedDraws(summary, posteriors, post.get("calib_index"),
                    int(post["n_calib"]) if "n_calib" in post else None, n, rng, ctx.log)
 
+    if str(scfg.recipe) == "auto" and not any(b in lines for b in ("Halpha", "Hbeta", "Hgamma", "Hdelta")):
+        # e.g. a slit spectrum whose Halpha falls in the telluric A band and Hbeta outside its range
+        return no_balmer_line(ctx, cfg, scfg, post, lines, summary, sed, n)
     line = S.choose_recipe(lines, scfg.recipe)
     av, dust = dust_correction(scfg.dust, line, lines, flux, sed, scfg, tied_to,
                                _bagpipes_eta(cfg, ctx.log), ctx.log, snr_flux=flux_meas)
@@ -340,6 +343,15 @@ def run(ctx):
     else:
         delta_sed = S.shift(summary.get("logsfr"), -logsfr_ms)
 
+    if not flux_scale_measured(ctx):
+        # a slit spectrum whose lines have no flux scale (markhor.sed.slitcal): the ratios (dust,
+        # reddening) hold, the luminosity does not
+        ctx.log.warning("the line fluxes have no absolute scale (slit continuum too faint for EWs): "
+                        "no line SFR, the SED values only")
+        kind, limit = "no_flux_scale", None
+        logsfr_meas = None
+        logsfr = np.full(n, np.nan)
+        delta = np.full(n, np.nan)
     out = {
         "recipe": line.lower(), "line": line,
         "log_c": S.log_c_line(line, scfg.log_c_halpha),
@@ -348,12 +360,12 @@ def run(ctx):
                        "Case B ratios (markhor.lines.CASE_B)",
         "dust": dust,
         "reddening": red,
-        "loglum_line": S.pct(logl),
-        "loglum_line_corr": S.pct(logl + 0.4 * a_line),
+        "loglum_line": S.pct(logl) if kind != "no_flux_scale" else None,
+        "loglum_line_corr": S.pct(logl + 0.4 * a_line) if kind != "no_flux_scale" else None,
         "extra_scatter_dex": extra,
         "line_snr": line_snr,
-        "logsfr_line_meas": None if limit else logsfr_meas,
-        "logsfr_line": None if limit else S.inflate(logsfr_meas, extra),
+        "logsfr_line_meas": None if (limit or logsfr_meas is None) else logsfr_meas,
+        "logsfr_line": None if (limit or logsfr_meas is None) else S.inflate(logsfr_meas, extra),
         "logsfr_line_limit": limit,
         "logsfr_line_kind": kind,
         "logsfr_sed": summary.get("logsfr"),
@@ -366,7 +378,7 @@ def run(ctx):
             "imf_note": "not converted: the line SFR (Kennicutt & Evans 2012) and the bagpipes "
                         "masses assume a Kroupa IMF, ~0.03-0.04 dex above Chabrier",
             "z": cfg.z, "logmstar": logm["p50"], "logsfr_ms": logsfr_ms,
-            "delta_ms": None if limit else S.inflate(S.pct(delta), extra),
+            "delta_ms": None if (limit or logsfr_meas is None) else S.inflate(S.pct(delta), extra),
             "delta_ms_limit": (limit["logsfr"] - float(np.nanmedian(ms_draws))) if limit else None,
             "delta_ms_kind": kind,
             "delta_ms_sed": delta_sed,
@@ -403,6 +415,57 @@ def run(ctx):
         "logsfr_sed": out["logsfr_sed"], "logmstar": logm,
         "logsfr_ms": logsfr_ms, "delta_ms": out["main_sequence"]["delta_ms"],
     }
+
+
+def no_balmer_line(ctx, cfg, scfg, post, lines, summary, sed, n):
+    """sfr.json and sfr_draws.npz without a Balmer line: no line SFR and no dust (kind
+    no_balmer_line); the SED values and the main-sequence offset of the SED SFR are kept, and the
+    draws carry A_V,gas = 0 so the ism stage still runs (its ratios without a dust correction)."""
+    ms = S.main_sequence_params(scfg.main_sequence)
+    logm = summary["logmstar"]
+    logsfr_ms, sigma = S.main_sequence(logm["p50"], cfg.z, scfg.main_sequence)
+    logm_draws = sed.get("logmstar", LOGM_KEYS)
+    if logm_draws is None:
+        logm_draws = np.full(n, logm["p50"])
+    ms_draws = S.main_sequence(logm_draws, cfg.z, scfg.main_sequence)[0]
+    logsfr_sed_draws = sed.get("logsfr", LOGSFR_KEYS)
+    if logsfr_sed_draws is not None and sed.pairing.get("logsfr") != "summary":
+        delta_sed = S.pct(logsfr_sed_draws - ms_draws)
+    else:
+        delta_sed = S.shift(summary.get("logsfr"), -logsfr_ms)
+    ctx.log.warning("no Balmer line among the fitted lines %s: no line SFR and no dust correction", lines)
+    out = {
+        "recipe": None, "line": None, "dust": {"method": "none", "requested": str(scfg.dust), "av_gas": None},
+        "reddening": None, "loglum_line": None, "loglum_line_corr": None, "extra_scatter_dex": 0.0,
+        "line_snr": None, "logsfr_line_meas": None, "logsfr_line": None, "logsfr_line_limit": None,
+        "logsfr_line_kind": "no_balmer_line", "logsfr_sed": summary.get("logsfr"), "logmstar": logm,
+        "main_sequence": {
+            "relation": scfg.main_sequence, "coefficients": {k: ms[k] for k in ("a", "b", "c", "logm0", "z0")},
+            "form": "log SFR = a (log M* - logm0) + b + c log10((1 + z) / (1 + z0))",
+            "sigma": sigma, "imf": ms["imf"], "reference": ms["reference"], "z": cfg.z,
+            "logmstar": logm["p50"], "logsfr_ms": logsfr_ms, "delta_ms": None, "delta_ms_limit": None,
+            "delta_ms_kind": "no_balmer_line", "delta_ms_sed": delta_sed},
+        "n_draws": int(n), "sed_pairing": sed.pairing,
+    }
+    ctx.write_json("summary", out)
+    missing = np.full(n, -1, dtype=np.int64)
+    nan = np.full(n, np.nan)
+    np.savez(str(ctx.product("draws")), av_gas=np.zeros(n), a_line=np.zeros(n), logsfr=nan,
+             logmstar=np.asarray(logm_draws, dtype=float), logsfr_ms=np.asarray(ms_draws, dtype=float),
+             delta_ms=nan, calib_index=np.asarray(post.get("calib_index", missing)),
+             chain_index=np.asarray(post.get("chain_index", missing)), method=np.array("none"),
+             recipe=np.array("none"), line=np.array(""), extra_scatter_dex=np.float64(0.0), n_draws=np.int64(n))
+    return {"line": None, "dust": "none", "logsfr_line_kind": "no_balmer_line", "logsfr_line": None,
+            "logsfr_sed": out["logsfr_sed"], "logmstar": logm, "logsfr_ms": logsfr_ms, "delta_ms": None}
+
+
+def flux_scale_measured(ctx):
+    """False when sed_products marked the (slit) line flux scale as not measured."""
+    p = ctx.optional("sed_products", "calib")
+    if p is None:
+        return True
+    with np.load(str(p), allow_pickle=False) as d:
+        return bool(d["scale_measured"]) if "scale_measured" in d.files else True
 
 
 def _fmt(p):

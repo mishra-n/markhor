@@ -37,8 +37,8 @@ STAGES = OrderedDict((s.name, s) for s in [
            "fsf.py"]),
     Stage("spectrum", "fitting", ["astrometry"],
           ["target", "paths", "muse", "segmap", "spectrum", "cosmology", "hst_segmap"],
-          "segment-summed MUSE spectrum, annulus contamination subtracted (or the HST forward model)",
-          ["extract.py", "imaging.py", "fwdmodel.py", "fsf.py", "qsosub.py"]),
+          "segment-summed MUSE spectrum, annulus contamination subtracted (or the HST forward model, or a slit spectrum)",
+          ["extract.py", "imaging.py", "fwdmodel.py", "fsf.py", "qsosub.py", "slitspec.py"]),
     Stage("linefit", "fitting", ["spectrum"],
           ["target.z", "muse", "lines"],
           "emission-line MCMC fit, EWs", ["lines.py"]),
@@ -88,6 +88,45 @@ def get_stage(name):
         return STAGES[name]
     except KeyError:
         raise KeyError("unknown stage '{}' (stages: {})".format(name, ", ".join(STAGES)))
+
+
+# Where a target's spectrum comes from (the top-level config key spectrum_source): the MUSE cube
+# (muse, the default), an LDSS3/IMACS/DESI 1-D spectrum (slit; markhor.slitspec), or nowhere (none:
+# photometry only, no emission lines).
+SPECTRUM_SOURCES = ("muse", "slit", "none")
+
+# Config sections a stage hashes besides Stage.config_keys when the spectrum is not MUSE's. A MUSE
+# target hashes exactly Stage.config_keys, so these sections (added for the slit and photometry-only
+# targets) changed no existing stage's hash.
+SOURCE_KEYS = {
+    "spectrum": {"slit": ["slit"]},
+    "sed_products": {"slit": ["slit_calib"]},
+}
+
+# Stages that measure or use the target's own spectrum: not applicable without one.
+SPECTRUM_STAGES = ("spectrum", "linefit", "calib_lines", "sfr", "ism")
+
+
+def spectrum_source(cfg):
+    src = str(cfg.get("spectrum_source") or "muse")
+    if src not in SPECTRUM_SOURCES:
+        raise ValueError("spectrum_source must be one of {}, not {!r}".format(SPECTRUM_SOURCES, src))
+    return src
+
+
+def config_keys(name, cfg):
+    """The config sections whose hash decides whether stage ``name`` of this target is fresh."""
+    keys = list(get_stage(name).config_keys)
+    src = spectrum_source(cfg)
+    if src != "muse":
+        keys += ["spectrum_source"] + SOURCE_KEYS.get(name, {}).get(src, [])
+    return keys
+
+
+def applicable(name, cfg):
+    """False for a stage that has nothing to do for this target (the spectrum stages of a
+    photometry-only target); the runner records it as n/a instead of running it."""
+    return not (spectrum_source(cfg) == "none" and name in SPECTRUM_STAGES)
 
 
 def upstream_closure(names):
@@ -150,7 +189,8 @@ def external_inputs(name, cfg, settings):
     bands = cfg.bands_list
     images = [b.image for b in bands]
     curves = [b.filter_curve for b in bands]
-    catalogs = settings.get("catalogs") or {}
+    from markhor.catalog import survey_catalogs
+    catalogs = survey_catalogs(cfg.target.field, settings)     # CUBS_allspec for a CUBS field
     allspec = catalogs.get("allspec")
     if name == "astrometry":
         if cfg.astrometry.source == "field":
@@ -171,6 +211,9 @@ def external_inputs(name, cfg, settings):
             out += [cfg.hst_segmap.file, os.path.join(root, "hst_psf", "qso_sub.fits")]
             out += [os.path.join(root, "band_psf", "{}.npz".format(b.key)) for b in bands if not b.space]
             out = [p for p in out if p and (not str(p).startswith(root) or os.path.isfile(p))]
+    elif name == "spectrum" and spectrum_source(cfg) == "slit":
+        aux = cfg.slit.get("aux_file")
+        out = [cfg.slit.file] + ([str(aux).partition("::")[0]] if aux else [])
     elif name == "spectrum":
         out = [cfg.muse.cube, cfg.segmap.file]
         qs = cfg.spectrum.get("qso_subtraction")
@@ -187,6 +230,9 @@ def external_inputs(name, cfg, settings):
                 out.append(sub)
     elif name == "phot_correct":
         out = curves
+    elif name == "sed_products" and spectrum_source(cfg) == "slit":
+        # the slit line scale reads the spectrum (not a dependency of sed_products for MUSE targets)
+        out = [_run_product(cfg, settings, "spectrum", "spectrum")]
     elif name == "sed_fit":
         out = [cfg.band(k).filter_curve for k in cfg.sed_band_keys]
     elif name == "environment":
@@ -196,6 +242,12 @@ def external_inputs(name, cfg, settings):
     else:
         out = []
     return [p for p in out if p]
+
+
+def _run_product(cfg, settings, stage, key):
+    import os
+    from markhor.layout import PRODUCTS
+    return os.path.join(str(settings.output_root), str(cfg.name), stage, PRODUCTS[stage][key])
 
 
 def upstream_products(name, layout):
