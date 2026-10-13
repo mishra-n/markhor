@@ -162,7 +162,8 @@ def _line_note(ctx):
 
 def _calibrate_relative_panels(ctx, spec_path, panels):
     """A relatively calibrated (slit) spectrum's line panels on the calibrated scale: data, band
-    and best fit times the median calibration (sed_products/calib_samples.npz) at each line."""
+    and best fit times the median calibration of the panel's line as calib_lines applied it (per
+    line under slit_calib.line_scale per_line), else sed_products/calib_samples.npz's at the line."""
     from astropy.io import fits
     from markhor.sed.calib import calib_factor, load_calib
     hdr = fits.getheader(str(spec_path), "SPECTRUM")
@@ -173,10 +174,21 @@ def _calibrate_relative_panels(ctx, spec_path, panels):
     with np.load(str(path), allow_pickle=False) as d:
         measured = bool(d["scale_measured"]) if "scale_measured" in d.files else True
         k_med = float(d["k_median"]) if "k_median" in d.files else None
+    per_line = {}
+    post = ctx.optional("calib_lines", "posteriors")
+    if measured and post is not None:
+        with np.load(str(post), allow_pickle=False) as d:
+            if "line_scale_mode" in d.files:
+                per_line = {str(n): float(np.median(d["calib"][:, j])) for j, n in enumerate(d["lines"])}
     for p in panels:
         # without a measured scale the lines stay relative; the panels show them at the (noisy)
         # median scale so the axis is indicative (the note says so)
-        c = float(np.median(calib_factor(coefs, domain, [p["center"]], **frame))) if measured or k_med is None else k_med
+        if p.get("name") in per_line:
+            c = per_line[p["name"]]
+        elif measured or k_med is None:
+            c = float(np.median(calib_factor(coefs, domain, [p["center"]], **frame)))
+        else:
+            c = k_med
         for key in ("flux_win", "err_win", "p155", "p845", "best_fit"):
             p[key] = np.asarray(p[key], dtype=float) * c
     ctx.log.info("slit spectrum: line panels scaled by the calibration at each line")

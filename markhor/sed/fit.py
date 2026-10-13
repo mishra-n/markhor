@@ -582,11 +582,20 @@ def bagpipes_workdir(path, create=True):
     old_cwd, old_wd = os.getcwd(), butils.working_dir
     os.chdir(str(path))
     butils.working_dir = str(path)
+    # bagpipes squeezes the photometry of a one-band fit to a scalar, which its posterior quantities
+    # cannot size (posterior.get_advanced_quantities): keep it 1-d (a no-op for several bands)
+    fs_cls = sys.modules["bagpipes.filters.filter_set"].filter_set
+    old_phot = fs_cls.get_photometry
+
+    def get_photometry(self, *args, **kwargs):
+        return np.atleast_1d(old_phot(self, *args, **kwargs))
+    fs_cls.get_photometry = get_photometry
     try:
         yield path
     finally:
         os.chdir(old_cwd)
         butils.working_dir = old_wd
+        fs_cls.get_photometry = old_phot
 
 
 @contextlib.contextmanager

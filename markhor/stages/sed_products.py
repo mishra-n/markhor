@@ -173,7 +173,13 @@ def slit_calibration(ctx, fit, order, z):
     cont_slit = lm.continuum_at(samples, lm.line_centres(samples))
     sc = ctx.cfg.slit_calib
     scfg = sc.to_dict() if hasattr(sc, "to_dict") else dict(sc)
-    res = slitcal.ew_scale(absorption["continuum"], cont_slit, slitcal.window_lines(lm), seed=scfg.get("seed", 7))
+    try:
+        res = slitcal.ew_scale(absorption["continuum"], cont_slit, slitcal.window_lines(lm), seed=scfg.get("seed", 7))
+    except ValueError as exc:
+        # no window's baseline is detected: no EW anywhere, so no scale (the lines stay relative)
+        log.warning("%s", exc)
+        n_post = np.asarray(absorption["continuum"]).shape[0]
+        res = {"k": np.ones(n_post), "windows": [], "scale": float("nan"), "scale_snr": 0.0, "n_windows": 0}
     for r in res["windows"]:
         log.info("line window %-26s baseline S/N %6.1f  model / slit continuum %.4g (+- %.0f%% model)%s",
                  "+".join(r["lines"]), r["baseline_snr"], r["ratio"], 100 * r["ratio_spread"],

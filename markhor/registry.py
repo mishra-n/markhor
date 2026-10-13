@@ -101,6 +101,7 @@ SPECTRUM_SOURCES = ("muse", "slit", "none")
 SOURCE_KEYS = {
     "spectrum": {"slit": ["slit"]},
     "sed_products": {"slit": ["slit_calib"]},
+    "calib_lines": {"slit": ["slit_calib"]},
 }
 
 # Stages that measure or use the target's own spectrum: not applicable without one.

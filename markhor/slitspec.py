@@ -39,6 +39,7 @@ never fitted.
 
 import io
 import math
+import re
 import warnings
 import zipfile
 
@@ -63,7 +64,12 @@ OI_SKY = ((5577.338, 5578.887), (6300.304, 6302.046), (6363.776, 6365.536))
 # spectrum's frame
 SKY_ALIGN_A = 3.0
 # MASKBITS
-BIT_INVALID, BIT_TOOL, BIT_RANGE, BIT_TELLURIC = 1, 2, 4, 8
+BIT_INVALID, BIT_TOOL, BIT_RANGE, BIT_TELLURIC, BIT_DROPOUT = 1, 2, 4, 8, 16
+# dropouts: runs of >= DROP_MIN_PIX pixels below DROP_FRAC of the local running median (+-DROP_HALF_A)
+# and DROP_SIGMA errors under it -- holes in a slit's extraction (a 30 A run of zero counts next to
+# [OIII] in an IMACS slit) that the error plane does not flag; no stellar feature at slit
+# resolution is that deep
+DROP_MIN_PIX, DROP_FRAC, DROP_SIGMA, DROP_HALF_A = 4, 0.3, 5.0, 60.0
 PLANES = {"raw": 0, "rawerr": 1, "sky": 2, "flat": 3, "flux": 4, "err": 5}
 LCO = {"lat": -29.01423, "lon": -70.69242, "height": 2405.0}        # Las Campanas (header SITE*)
 
@@ -117,7 +123,10 @@ def read_1dspec(hdul):
 def read_cosmos(hdul, obj):
     h = hdul[0].header
     d = np.asarray(hdul[0].data, dtype=float)
-    keys = [k for k in h if k.startswith("OBJ") and str(h[k]).strip() == str(obj).strip()]
+    def same(a, b):          # slit IDs: "06486" == "6486"
+        a, b = str(a).strip(), str(b).strip()
+        return a == b or (a.isdigit() and b.isdigit() and int(a) == int(b))
+    keys = [k for k in h if re.match(r"OBJ\d+$", k) and same(h[k], obj)]
     if not keys:
         raise SlitError("no OBJnnn key holds {!r}".format(obj))
     k = int(keys[0][3:]) - 1
@@ -340,6 +349,35 @@ def noise_model(wave, flux, err, sky, use, z):
     return float(np.clip(n, 0.5, 5.0)), float(min(fsky, 0.2))
 
 
+def dropouts(wave, flux, err, use, min_pix=DROP_MIN_PIX, frac=DROP_FRAC, nsig=DROP_SIGMA, half_a=DROP_HALF_A):
+    """Boolean mask of extraction dropouts (see DROP_*): pixels far below the running median of the
+    usable pixels within +-half_a, in runs of at least min_pix; the median is of a positive continuum
+    only (a spectrum whose local median is not > 3 errors gets no dropouts)."""
+    wave, flux, err = (np.asarray(a, float) for a in (wave, flux, err))
+    out = np.zeros(wave.size, bool)
+    idx = np.flatnonzero(use)
+    if idx.size < 3 * min_pix:
+        return out
+    w, f, e = wave[idx], flux[idx], err[idx]
+    lo = np.searchsorted(w, w - half_a)
+    hi = np.searchsorted(w, w + half_a)
+    med = np.array([np.median(f[a:b]) for a, b in zip(lo, hi)])
+    low = (med > 3.0 * e) & (f < frac * med) & (f < med - nsig * e)
+    # runs of consecutive usable pixels
+    k = 0
+    while k < low.size:
+        if not low[k]:
+            k += 1
+            continue
+        j = k
+        while j + 1 < low.size and low[j + 1] and idx[j + 1] == idx[j] + 1:
+            j += 1
+        if j - k + 1 >= min_pix:
+            out[idx[k:j + 1]] = True
+        k = j + 1
+    return out
+
+
 def prepare(spec, slit, z, ra, dec):
     """Masks, corrections and the LSF: the arrays and header keys of spectrum_1d.fits."""
     inst = str(slit.get("instrument"))
@@ -380,6 +418,9 @@ def prepare(spec, slit, z, ra, dec):
     if str(slit.get("telluric", "mask")) == "mask" and str(slit.get("flux", "relative")) == "relative":
         for a, b in TELLURIC_VAC:
             bits[(wave >= a) & (wave <= b)] |= BIT_TELLURIC
+    drop = dropouts(wave, flux, err, bits == 0)
+    bits[drop] |= BIT_DROPOUT
+    keys.append(("NDROPOUT", int(drop.sum()), "pixels masked as extraction dropouts (MASKBITS 16)"))
     use = bits == 0
     if use.sum() < 100:
         raise SlitError("only {} usable pixels".format(int(use.sum())))

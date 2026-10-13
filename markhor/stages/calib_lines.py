@@ -43,9 +43,12 @@ is not positive), plus:
     wave_obs_vac  (n_line,) where calib was evaluated (vacuum Angstrom)
     domain        (2,) calib domain (vacuum Angstrom)
     cosmology     str
+    line_scale, line_scale_mode  (slit spectra only) slit_calib.line_scale as applied, and per line
+                  "ew" (EW x the model continuum at the line) or "global" (markhor.sed.slitcal)
 """
 
 import json
+from collections import OrderedDict
 
 import numpy as np
 
@@ -184,7 +187,7 @@ def run(ctx):
 
 
 def _write(ctx, lines, draws, wave_obs, wave_vac, tied_to, outside, ew_abs, method, n_chain,
-           n_calib, seed, domain):
+           n_calib, seed, domain, extra=None):
     """line_fluxes.csv and line_posteriors.npz; returns the summary table."""
     cfg = ctx.cfg
     lum = flux_to_luminosity(ctx.cosmo, cfg.z, draws["flux"])
@@ -199,7 +202,7 @@ def _write(ctx, lines, draws, wave_obs, wave_vac, tied_to, outside, ew_abs, meth
              chain_index=draws["chain_index"], calib_index=draws["calib_index"],
              n_chain=n_chain, n_calib=n_calib, seed=seed,
              tied_to=np.array(tied_to), wave_obs_vac=wave_vac, domain=np.asarray(domain),
-             cosmology=np.array(str(cfg.cosmology)), **_source(cfg, np.array))
+             cosmology=np.array(str(cfg.cosmology)), **dict(_source(cfg, np.array), **(extra or {})))
     for row in table.itertuples():
         ctx.log.info("%-11s calib %.4g  F = %.4e (%.4e-%.4e)  log L = %.3f (%.3f-%.3f)  S/N %.1f",
                      row.line, row.calib_p50, row.flux_p50, row.flux_p16, row.flux_p84,
@@ -301,6 +304,7 @@ def run_linefit(ctx):
                         domain[0], domain[1], ", ".join(outside))
 
     draws = calibrate(line_flux, coefs, domain_fit, wave_vac, n_draws=n_draws, seed=seed, frame=frame)
+    slit_scale = slit_line_scale(ctx, chain, lines, draws)
     draws["flux_uncorrected"] = draws["flux"]
     method = str(cfg.calib_lines.get("balmer_absorption") or "none")
     if method not in ("sed", "none"):
@@ -322,7 +326,67 @@ def run_linefit(ctx):
     if "flux_absorption" not in draws:
         draws["flux_absorption"] = np.zeros_like(draws["flux"])
     tied_to = _tied_to(chain, lines)
+    extra = {}
+    if slit_scale is not None:
+        extra = {"line_scale": np.array(slit_scale["line_scale"]),
+                 "line_scale_mode": np.array([slit_scale["lines"][n]["scale"] for n in lines])}
     table = _write(ctx, lines, draws, wave_obs, wave_vac, tied_to, outside, ew_abs, method,
-                   line_flux.shape[0], coefs.shape[0], seed, domain)
-    return _record(ctx, table, method, ew_abs, n_draws, seed, line_flux.shape[0], coefs, domain,
-                   outside)
+                   line_flux.shape[0], coefs.shape[0], seed, domain, extra=extra)
+    rec = _record(ctx, table, method, ew_abs, n_draws, seed, line_flux.shape[0], coefs, domain,
+                  outside)
+    if slit_scale is not None:
+        rec["slit_line_scale"] = slit_scale
+    return rec
+
+
+def slit_line_scale(ctx, chain, lines, draws):
+    """A slit spectrum's per-line flux scale (slit_calib.line_scale per_line; markhor.sed.slitcal):
+    each line on a detected window baseline gets EW x the photometric model's continuum at the
+    line, replacing the global scale in ``draws`` (calib and flux) in place. None for a MUSE
+    spectrum; the mode alone where the global scale is kept (line_scale global, or no measured
+    scale: the lines stay relative)."""
+    path = ctx.require("sed_products", "calib")
+    with np.load(str(path), allow_pickle=False) as d:
+        source = str(d["source"]) if "source" in d.files else ""
+        measured = bool(d["scale_measured"]) if "scale_measured" in d.files else False
+    if source != "slit":
+        return None
+    sc = ctx.cfg.get("slit_calib") or {}
+    mode = str(sc.get("line_scale") or "per_line")
+    if mode not in ("per_line", "global"):
+        raise ValueError("slit_calib.line_scale must be per_line or global (got {!r})".format(mode))
+    if not measured or mode == "global":
+        why = "global" if measured else "relative"
+        return {"line_scale": why, "lines": {n: {"scale": why} for n in lines}}
+    from markhor.linefit.model import model_from_chain
+    from markhor.sed import slitcal
+    lm = model_from_chain(chain)
+    samples = np.asarray(chain["samples"], dtype=float)
+    cont = lm.continuum_at(samples, lm.line_centres(samples))
+    cont_slit = cont[:, [list(lm.lines).index(n) for n in lines]]
+    with np.load(str(ctx.require("sed_products", "absorption")), allow_pickle=False) as d:
+        names = [str(x) for x in d["lines"]]
+        cont_model = np.asarray(d["continuum"], dtype=float)[:, [names.index(n) for n in lines]]
+    min_snr = float(sc.get("min_baseline_snr", 5.0))
+    # one factor per line window, at its strongest line (the window keeps the spectrum's ratios)
+    raw = np.median(draws["flux_raw"], axis=0)
+    by_window = OrderedDict()
+    for j, n in enumerate(lines):
+        by_window.setdefault(lm.window_of.get(n), []).append(j)
+    groups = [(max(js, key=lambda j: raw[j]), js) for js in by_window.values()]
+    calib, modes, snrs, fallback = slitcal.line_scale(draws["calib"], draws["chain_index"],
+                                                      draws["calib_index"], cont_slit, cont_model, min_snr,
+                                                      groups=groups)
+    ref_of = {j: lines[r] for r, js in groups for j in js}
+    glob = np.median(draws["calib"], axis=0)
+    draws["calib"] = calib
+    draws["flux"] = draws["flux_raw"] * calib
+    out = {}
+    for j, n in enumerate(lines):
+        rel = float(np.median(calib[:, j]) / glob[j]) if glob[j] > 0 else float("nan")
+        out[n] = {"scale": modes[j], "reference": ref_of[j], "baseline_snr": float(snrs[j]),
+                  "global_frac": float(fallback[j]), "scale_over_global": rel}
+        ctx.log.info("%-11s window reference %-11s baseline S/N %6.1f  %s scale%s", n, ref_of[j], snrs[j],
+                     "EW x model continuum," if modes[j] == "ew" else "global",
+                     " %.3f x the global" % rel if modes[j] == "ew" else "")
+    return {"line_scale": "per_line", "min_baseline_snr": min_snr, "lines": out}

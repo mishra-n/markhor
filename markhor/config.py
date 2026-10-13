@@ -537,6 +537,8 @@ def load_config(path):
             errors.append("spectrum_source '{}' needs calib_lines.source: linefit".format(src))
     if data["slit"].get("flux") not in ("relative", "absolute"):
         errors.append("slit.flux must be 'relative' or 'absolute'")
+    if data["slit_calib"].get("line_scale") not in ("per_line", "global"):
+        errors.append("slit_calib.line_scale must be 'per_line' or 'global'")
 
     if errors:
         raise ConfigError("{}:\n  - {}".format(path, "\n  - ".join(errors)))

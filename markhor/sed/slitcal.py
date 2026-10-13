@@ -10,19 +10,30 @@ the photometry-only fit (bagpipes ``posterior.predict`` on the slit grid, smooth
 with linefit's window model fitted to it: markhor.sed.absorption, so both baselines are defined the
 same way).
 
-So that the line ratios stay those of the spectrum (the Balmer decrement, BPT, metallicity), one
-scale serves all lines of a galaxy: per posterior sample s
+Per posterior sample s, the window ratio C_model,s(w) / C_slit,j(s)(w) is formed for every line
+window w, with C the window continuum at its first line's centre and C_slit from a random linefit
+chain sample j(s) (the baseline's own noise). One global scale
 
     k_s = sum_w W_w (C_model,s(w) / C_slit,j(s)(w)) / sum_w W_w
 
-over the line windows w whose local baseline is detected (S/N >= MIN_WINDOW_SNR), with C the window
-continuum at its first line's centre, C_slit from a random linefit chain sample j(s) (the baseline's
-own noise), and W_w the baseline's S/N^2. A line's flux is then F_raw x k_s, which equals
-EW x C_model at that line wherever the slit's relative calibration follows the model's continuum
-shape; the per-window ratios are reported, and their spread measures how far it does not.
+averages them over the windows whose local baseline is detected (S/N >= MIN_WINDOW_SNR), weighted
+by the baseline's S/N^2 (W_w).
+
+slit_calib.line_scale chooses how the lines use it (applied in calib_lines, ``line_scale`` here):
+- ``per_line`` (default): each line window whose baseline has S/N >= slit_calib.min_baseline_snr
+  at its strongest line gets the factor C_model,s / C_slit,i there, with C_slit from the same
+  linefit chain sample i as the flux (linefit's own EW posterior): that line's flux is its EW x
+  C_model, and the window's other lines keep the spectrum's ratio to it ([NII]/Halpha, doublets).
+  The ratio of lines in different windows is then that of their EWs x the model continuum's, free
+  of the slit's relative calibration. Lines in windows on an undetected baseline take the global k.
+- ``global``: every line x k_s, so all line ratios are the slit spectrum's.
+The overlap test against MUSE (docs/slit_dwarfs_2026-10-12.md) found the global scale's Balmer
+decrements 0.2 dex above MUSE's: the slit reductions' relative calibration.
 
 k_s is written as an order-0 calibration (calib_samples.npz, markhor.sed.calib: calibrated flux =
-data x calib), so calib_lines, sfr and ism need no change. Kept importable under Python 3.7.
+data x calib). calib_lines replaces it per line under ``per_line``, from linefit's chain and the
+model continua in stellar_absorption.npz; sfr and ism need no change. Kept importable under
+Python 3.7.
 """
 
 import math
@@ -81,8 +92,10 @@ def ew_scale(cont_model, cont_slit, windows, seed=7, min_window_snr=MIN_WINDOW_S
         snr = med / sd if sd > 0 else float("inf")
         ok = med > 0 and snr >= float(min_window_snr) and np.all(np.isfinite(cm[:, j]))
         ratio = np.median(cm[:, j]) / med if med > 0 else float("nan")
+        cmed = float(np.median(cm[:, j]))
         recs.append({"window": k, "lines": names, "baseline_snr": snr, "ratio": float(ratio),
-                     "ratio_spread": float(np.std(cm[:, j]) / med) if med > 0 else float("nan"),
+                     # the model continuum's own fractional spread over the posterior
+                     "ratio_spread": float(np.std(cm[:, j]) / cmed) if cmed > 0 else float("nan"),
                      "weight": snr ** 2 if ok else 0.0, "used": bool(ok)})
         if ok:
             use.append((j, snr ** 2))
@@ -101,6 +114,47 @@ def ew_scale(cont_model, cont_slit, windows, seed=7, min_window_snr=MIN_WINDOW_S
     scale = float(np.median(k))
     snr = scale / float(np.std(k)) if np.std(k) > 0 else float("inf")
     return {"k": k, "windows": recs, "scale": scale, "scale_snr": snr, "n_windows": int(len(use))}
+
+
+def line_scale(cal_global, chain_index, calib_index, cont_slit, cont_model, min_baseline_snr, groups=None):
+    """Per-line calibration factors (slit_calib.line_scale per_line; see the module docstring).
+
+    ``cal_global`` (n_draw, n_line): the global scale of each draw (calib_lines' order-0 calib);
+    ``chain_index`` / ``calib_index`` (n_draw,): each draw's linefit chain sample and posterior
+    sample; ``cont_slit`` (n_chain, n_line): linefit's local baseline at each line, per chain sample;
+    ``cont_model`` (n_post, n_line): the model's window continuum at each line, per posterior sample;
+    ``groups``: [(reference line index, [line indices])] per line window (None: every line alone).
+
+    One factor per window, cont_model / cont_slit at its reference line (its strongest), so the lines
+    of a window keep the spectrum's ratios ([NII]/Halpha, the [SII] doublet) and the reference line's
+    flux is its EW x the model continuum. A window whose baseline at the reference is detected at
+    S/N >= min_baseline_snr gets it; a draw whose baseline sample is <= 0 (EW undefined; ~0.1% at
+    S/N 3) keeps the global scale. Returns (calib (n_draw, n_line), per-line mode "ew" | "global",
+    baseline S/N at each line's reference (n_line,), fraction of draws on the global scale (n_line,)).
+    """
+    cs = np.atleast_2d(np.asarray(cont_slit, dtype=float))
+    cm = np.atleast_2d(np.asarray(cont_model, dtype=float))
+    ci = np.asarray(chain_index, dtype=int)
+    pi = np.asarray(calib_index, dtype=int)
+    calib = np.array(cal_global, dtype=float, copy=True)
+    n_line = cs.shape[1]
+    groups = groups if groups is not None else [(j, [j]) for j in range(n_line)]
+    modes, snrs, fallback = ["global"] * n_line, np.full(n_line, np.nan), np.ones(n_line)
+    for ref, members in groups:
+        c = cs[:, ref]
+        med, sd = float(np.median(c)), float(np.std(c))
+        snr = med / sd if sd > 0 else float("inf")
+        snrs[list(members)] = snr
+        if not (med > 0 and snr >= float(min_baseline_snr) and np.all(np.isfinite(cm[:, ref]))):
+            continue
+        den = c[ci]
+        ok = den > 0
+        fac = cm[pi[ok], ref] / den[ok]
+        for j in members:
+            calib[ok, j] = fac
+            modes[j] = "ew"
+            fallback[j] = float(np.mean(~ok))
+    return calib, modes, snrs, fallback
 
 
 def check(result, min_snr):

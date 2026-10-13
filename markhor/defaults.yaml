@@ -302,7 +302,11 @@ slit:
 # per posterior sample so the line ratios stay the spectrum's. The slit continuum is fitted nowhere (user,
 # 2026-10-12). Written to calib_samples.npz as an order-0 calibration.
 slit_calib:
-  min_snr: 3.0            # the stage fails when the scale is measured below this S/N
+  min_snr: 3.0            # global scale below this S/N: the lines stay relative (sfr: no_flux_scale)
+  line_scale: per_line    # per_line: a line on a detected window baseline = EW x the model continuum at
+                          # it (markhor.sed.slitcal); global: one scale for all lines (the slit's ratios)
+  min_baseline_snr: 5.0   # per_line: window baselines below this S/N take the global scale (at S/N 5 the EW
+                          # adds 0.08 dex of noise, about the global scale's calibration tilt at one line)
   seed: 7
 
 lines:
