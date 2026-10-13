@@ -12,12 +12,23 @@ spectrometry/contamination.py.
 With ``muse.valid_spaxels: stat`` the spaxels without usable data (``extract.valid_spaxels``:
 off the exposure footprint, STAT = 0) are dropped from the galaxy aperture -- a warning,
 and an error above MAX_GAL_INVALID_FRAC of it -- and from the clean annulus; the counts
-are NGALBAD / NANNBAD. ``none`` is the pre-markhor behaviour: every spaxel counts.
+are NGALBAD / NANNBAD. ``stat_edge`` (a target on the cube's edge) drops them without the
+limit, and also every galaxy spaxel that lacks data on more than MAX_PARTIAL_FRAC of the
+wavelengths the aperture covers (``extract.aperture_coverage``): at the edge the footprint
+moves with wavelength, so a spaxel valid on most sampled planes can miss hundreds, where
+the sum would turn NaN. Leaving it out at every wavelength keeps one aperture at all of
+them. Those count in NGALBAD and, of it, NGALPART. ``none`` is the pre-markhor behaviour:
+every spaxel counts.
 
-Guard: ``bkg_fraction_at_lines`` is sum(BKG) / sum(FLUX + BKG) within 3 LSF sigmas of the
-strong lines the spectrum covers (extract.GUARD_LINES), i.e. the share of the raw galaxy
-sum at the lines that the annulus background removed. Above BKG_FRACTION_WARN the line
-fluxes lean on the background estimate (e.g. a nearby QSO) and a warning is logged.
+Guards:
+- ``bkg_fraction_at_lines`` is sum(BKG) / sum(FLUX + BKG) within 3 LSF sigmas of the strong
+  lines the spectrum covers (extract.GUARD_LINES), i.e. the share of the raw galaxy sum at
+  the lines that the annulus background removed. Above BKG_FRACTION_WARN the line fluxes
+  lean on the background estimate (e.g. a nearby QSO) and a warning is logged.
+- NaN: FLUX or ERR non-finite on the wavelengths the aperture covers (a galaxy spaxel with
+  finite DATA, so not the AO notch). A run of NAN_RUN_WARN pixels or more is a warning;
+  more than MAX_NAN_FRAC of those wavelengths stops the stage, rather than writing a
+  spectrum that bagpipes and linefit would cut short without a word.
 """
 
 import time
@@ -32,6 +43,14 @@ from markhor.imaging import (corrected_wcs, load_offsets, reproject_segmap, targ
 
 # Largest fraction of the galaxy aperture that may be dropped as invalid spaxels.
 MAX_GAL_INVALID_FRAC = 0.10
+# stat_edge: a galaxy spaxel without data on more than this share of the wavelengths the
+# aperture covers is left out at every wavelength. The MUSEQuBES edge spaxels miss 1.3-52%;
+# sporadic holes inside the footprint miss < 0.3% (2026-10-13).
+MAX_PARTIAL_FRAC = 0.005
+# NaN guard: the stage fails when more than this share of the wavelengths the aperture covers
+# is NaN in FLUX or ERR, and warns on a NaN run of NAN_RUN_WARN pixels or more.
+MAX_NAN_FRAC = 0.05
+NAN_RUN_WARN = 10
 # |bkg_fraction_at_lines| (combined or of any one line) above which the stage warns, when
 # the config has no spectrum.bkg_fraction_warn.
 BKG_FRACTION_WARN = 0.25
@@ -114,9 +133,12 @@ def run(ctx):
         core = np.zeros((ny, nx), dtype=bool)
         core[info.model.ys[info.model.core], info.model.xs[info.model.core]] = True
         valid = ~core if valid is None else (valid & ~core)
-    n_gal_invalid = n_ann_invalid = None
+    n_gal_invalid = n_ann_invalid = n_gal_partial = None
     if valid is not None:
         galaxy, n_gal_invalid = _drop_invalid_galaxy(ctx, galaxy, valid, edge_ok=(mode == "stat_edge"))
+    if mode == "stat_edge":
+        galaxy, n_gal_partial = _drop_partly_covered(ctx, info, galaxy, n_gal_invalid)
+        n_gal_invalid += n_gal_partial
     segments = (seg_on_muse != 0) | galaxy
     sources = None
     if bkg_mode == "ring":
@@ -156,13 +178,14 @@ def run(ctx):
                                    errors="legacy" if err_mode == "legacy" else "propagated")
     ctx.log.info("read the cube in %.1f s", time.time() - t1)
     noise = _apply_errors(ctx, res, err_mode, info, galaxy, segments, sources, valid, cx, cy, pix)
-    _warn_bad_spaxels(ctx, res, galaxy)
+    nan_frac, nan_runs = _nan_guard(ctx, res)
     bkg_frac, bkg_frac_lines = _bkg_fraction_guard(ctx, res)
 
     meta = {
         "medium": medium, "z": z, "seg_id": seg_id, "n_annulus": int(annulus.sum()),
         "r_in_kpc": r_in_kpc, "r_out_kpc": r_out_kpc, "aperture_as": aperture_as,
         "offset": offset, "valid_mode": mode, "n_gal_invalid": n_gal_invalid,
+        "n_gal_partial": n_gal_partial,
         "n_ann_invalid": n_ann_invalid, "bkg_mode": bkg_mode, "bkg_radius": bkg_radius,
         "bkg_gap": float(sp.get("bkg_gap_arcsec") or 0.0) if bkg_mode == "masked" else 0.0,
         "err_mode": res["err_method"], "n_random": noise.get("n_apertures", 0),
@@ -200,6 +223,7 @@ def run(ctx):
         "n_clean_annulus_spaxels": res["n_clean"],
         "valid_spaxels": mode,
         "n_gal_invalid": n_gal_invalid,
+        "n_gal_partial": n_gal_partial,
         "n_annulus_invalid": n_ann_invalid,
         "n_cube_invalid_spaxels": None if valid is None else int(np.count_nonzero(~valid)),
         "contamination_subtracted": res["subtracted"],
@@ -210,6 +234,8 @@ def run(ctx):
         "muse_offset_arcsec": offset,
         "wave_range": [float(res["wave"][0]), float(res["wave"][-1])],
         "n_valid_pixels": int(good.sum()),
+        "nan_frac": nan_frac,
+        "nan_runs": nan_runs,
         "median_snr_per_pixel": float(np.median(snr)) if snr.size else None,
         "median_err_bg_over_err_muse": _median_ratio(res["err_bg"], res["err_muse"]),
         "background": bkg_mode,
@@ -300,6 +326,52 @@ def _drop_invalid_galaxy(ctx, galaxy, valid, edge_ok=False):
     return galaxy & valid, n_bad
 
 
+def _drop_partly_covered(ctx, info, galaxy, n_off=0):
+    """(galaxy without its partly covered spaxels, number dropped), for muse.valid_spaxels:
+    stat_edge. A spaxel that lacks data on more than MAX_PARTIAL_FRAC of the wavelengths the
+    aperture covers (extract.aperture_coverage) is left out at every wavelength; ``n_off``,
+    the spaxels already dropped as off the footprint, only enters the log."""
+    cov = extract.aperture_coverage(info, galaxy)
+    frac = cov["missing"] / float(max(cov["n_covered"], 1))
+    partial = galaxy & (frac > MAX_PARTIAL_FRAC)
+    n = int(np.count_nonzero(partial))
+    n_gal = int(np.count_nonzero(galaxy))
+    if n:
+        off, total = n + int(n_off or 0), n_gal + int(n_off or 0)
+        ctx.log.warning("%d of the %d galaxy-aperture spaxels left lack data on %.1f-%.1f%% of the "
+                        "%d wavelengths the aperture covers (more than %.1f%%: the footprint edge "
+                        "moves with wavelength); they are left out at every wavelength. Off the "
+                        "cube or partly covered: %d of %d spaxels (%.1f%%)", n, n_gal,
+                        100 * frac[partial].min(), 100 * frac[partial].max(), cov["n_covered"],
+                        100 * MAX_PARTIAL_FRAC, off, total, 100.0 * off / total)
+    else:
+        ctx.log.info("aperture coverage: each of the %d galaxy spaxels has data on all but at most "
+                     "%.2f%% of the %d wavelengths the aperture covers", n_gal,
+                     100 * frac[galaxy].max() if n_gal else 0.0, cov["n_covered"])
+    return galaxy & ~partial, n
+
+
+def _nan_guard(ctx, res):
+    """(NaN fraction, [[lo, hi, n pixels] of the runs of NAN_RUN_WARN or more]): FLUX or ERR
+    non-finite on the wavelengths the aperture covers (a galaxy spaxel with finite DATA, so
+    not the AO notch). Warns on such a run; fails above MAX_NAN_FRAC."""
+    covered = res["n_gal_finite"] > 0
+    bad = covered & ~(np.isfinite(res["flux"]) & np.isfinite(res["err"]))
+    n_cov, n_bad = int(np.count_nonzero(covered)), int(np.count_nonzero(bad))
+    frac = n_bad / float(n_cov) if n_cov else 0.0
+    runs = [[lo, hi, n] for lo, hi, n in extract.nan_runs(res["wave"], bad) if n >= NAN_RUN_WARN]
+    msg = "{} of the {} wavelengths the aperture covers ({:.1%}) are NaN in FLUX or ERR{}".format(
+        n_bad, n_cov, frac, "; runs of {}+ pixels: {}".format(NAN_RUN_WARN, ", ".join(
+            "{:.0f}-{:.0f} A".format(lo, hi) for lo, hi, _ in runs)) if runs else "")
+    if frac > MAX_NAN_FRAC:
+        raise RuntimeError(msg + ": more than {:.0%}. Galaxy spaxels lack data on part of the "
+                           "range (a footprint edge that moves with wavelength?); muse.valid_spaxels: "
+                           "stat_edge leaves partly covered spaxels out".format(MAX_NAN_FRAC))
+    if runs:
+        ctx.log.warning(msg)
+    return round(frac, 6), runs
+
+
 def _bkg_fraction_guard(ctx, res):
     """(combined, {line: fraction}) of extract.bkg_fraction_at_lines; NaN -> None. Warns
     when the combined fraction or that of any line exceeds spectrum.bkg_fraction_warn in size."""
@@ -330,14 +402,6 @@ def _bkg_fraction_guard(ctx, res):
         ctx.log.info("bkg_fraction_at_lines = %s (%s)", "n/a" if combined is None else
                      "{:.3f}".format(combined), text)
     return combined, per_line
-
-
-def _warn_bad_spaxels(ctx, res, galaxy):
-    bad = np.count_nonzero(~np.isfinite(res["flux_raw"]))
-    if bad > 0.5 * res["flux_raw"].size:
-        ctx.log.warning("%d of %d wavelengths are non-finite: is the aperture (%d spaxels) "
-                        "partly outside the cube footprint?", bad, res["flux_raw"].size,
-                        int(galaxy.sum()))
 
 
 def _apply_errors(ctx, res, err_mode, info, galaxy, segments, sources, valid, cx, cy, pix):
@@ -415,13 +479,15 @@ def _write_fits(path, res, cfg, info, meta):
         ("NGALPIX", res["n_gal"], "spaxels summed"),
         ("NANNPIX", res["n_clean"], "clean annulus spaxels (seg == 0)"),
         ("NANNTOT", meta["n_annulus"], "annulus spaxels before source masking"),
-        ("VALIDSPX", meta["valid_mode"], "muse.valid_spaxels: stat | none"),
+        ("VALIDSPX", meta["valid_mode"], "muse.valid_spaxels: stat | stat_edge | none"),
     ]
     if meta["n_gal_invalid"] is not None:
         keys += [
             ("NGALBAD", meta["n_gal_invalid"], "galaxy spaxels dropped as invalid"),
             ("NANNBAD", meta["n_ann_invalid"], "clean-annulus spaxels dropped as invalid"),
         ]
+    if meta.get("n_gal_partial") is not None:
+        keys.append(("NGALPART", meta["n_gal_partial"], "of NGALBAD: partly covered (stat_edge)"))
     keys += [
         ("ANNIN_KPC", meta["r_in_kpc"], "annulus inner radius [kpc]"),
         ("ANNOUT_KPC", meta["r_out_kpc"], "annulus outer radius [kpc]"),

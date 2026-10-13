@@ -32,7 +32,11 @@ Errors (``spectrum.errors``; FLUX = sum_gal DATA - n_gal mean_bg):
 Spaxel validity (``valid_spaxels``, config ``muse.valid_spaxels``): off the exposure
 footprint the CUBS cubes carry finite, non-zero DATA (a near-constant residual) with
 STAT = 0, so a finite-DATA test alone keeps them. The AO notch is DATA = NaN, STAT = 0 on
-every spaxel.
+every spaxel. ``valid_spaxels`` samples 16 planes, which cannot see a footprint edge that
+moves with wavelength: at a cube's edge a spaxel valid on most of them can lack data on
+hundreds of planes (the MUSEQuBES edge targets), where the galaxy sum turns NaN.
+``aperture_coverage`` reads every plane of an aperture; the spectrum stage leaves such
+partly covered spaxels out under ``stat_edge``.
 """
 
 import math
@@ -255,6 +259,53 @@ def valid_spaxels(cube, n_planes=16, min_frac=0.5, log=None, return_info=False):
     return valid
 
 
+def aperture_coverage(info, mask, chunk_mb=128.0):
+    """Which planes each spaxel of ``mask`` has data on: every plane is read, over the mask's
+    bounding box only.
+
+    A spaxel has data on a plane when DATA (``read_block``, so minus ``info.model``) is finite
+    and STAT is finite and > 0 (without a STAT extension: DATA finite). A plane is covered when
+    at least one spaxel of the mask has data on it, so the AO notch and the cube's blank planes
+    do not count against any spaxel.
+
+    Returns a dict: ``missing``, (ny, nx) ints, the covered planes on which the spaxel has no
+    data (0 outside the mask); ``covered``, (nw,) bools; ``n_covered``.
+    """
+    mask = np.asarray(mask, dtype=bool)
+    nw, ny, nx = info.shape
+    missing = np.zeros((ny, nx), dtype=int)
+    covered = np.zeros(nw, dtype=bool)
+    if not mask.any():
+        return {"missing": missing, "covered": covered, "n_covered": 0}
+    ys, xs = np.nonzero(mask)
+    y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
+    sub = mask[y0:y1, x0:x1]
+    lacking = np.zeros(int(sub.sum()), dtype=int)
+    step = max(1, int(chunk_mb * 1e6 / (8.0 * (y1 - y0) * (x1 - x0))))
+    with fits.open(info.path, memmap=False) as hdul:     # sections are read on demand
+        dsec = hdul[info.data_ext].section
+        vsec = hdul[info.stat_ext].section if info.stat_ext is not None else None
+        for k0 in range(0, nw, step):
+            k1 = min(nw, k0 + step)
+            good = np.isfinite(read_block(dsec, info, k0, k1, y0, y1, x0, x1)[:, sub])
+            if vsec is not None:
+                var = np.asarray(vsec[k0:k1, y0:y1, x0:x1], dtype=np.float64)[:, sub]
+                with np.errstate(invalid="ignore"):
+                    good &= np.isfinite(var) & (var > 0)
+            cov = good.any(axis=1)
+            covered[k0:k1] = cov
+            lacking += np.count_nonzero(~good[cov], axis=0)
+    missing[y0:y1, x0:x1][sub] = lacking
+    return {"missing": missing, "covered": covered, "n_covered": int(covered.sum())}
+
+
+def nan_runs(wave, bad):
+    """[(first wavelength, last wavelength, n pixels)] of the runs of consecutive True in ``bad``."""
+    edges = np.diff(np.concatenate([[0], np.asarray(bad, dtype=np.int8), [0]]))
+    starts, ends = np.nonzero(edges == 1)[0], np.nonzero(edges == -1)[0]
+    return [(float(wave[a]), float(wave[b - 1]), int(b - a)) for a, b in zip(starts, ends)]
+
+
 def robust_sigma(x):
     """1.4826 x the median absolute deviation of the finite values (NaN below 3 of them)."""
     x = np.asarray(x, dtype=float)
@@ -381,7 +432,8 @@ def extract_spectrum(info, galaxy_mask, clean_mask, subtract=True, extra_rows=()
 
     Returns a dict with those columns (wave, flux, err, err_muse, err_bg, bkg), the galaxy
     sum before subtraction (flux_raw), the per-spaxel background mean and std (bkg_mean,
-    bkg_std), the background spaxels' mean STAT (stat_bg_mean), the spaxel counts, and a
+    bkg_std), the background spaxels' mean STAT (stat_bg_mean), the spaxel counts, the
+    number of galaxy spaxels with finite DATA per wavelength (n_gal_finite), and a
     white-light image (nanmean over wavelength) filled on the rows that were read.
     """
     if errors not in ERROR_MODES:
@@ -408,6 +460,7 @@ def extract_spectrum(info, galaxy_mask, clean_mask, subtract=True, extra_rows=()
 
     flux_sum = np.empty(nw)
     var_sum = np.empty(nw)
+    n_finite = np.zeros(nw, dtype=int)
     bkg_mean = np.zeros(nw)
     bkg_std = np.zeros(nw)
     stat_bg_mean = np.zeros(nw)
@@ -421,6 +474,7 @@ def extract_spectrum(info, galaxy_mask, clean_mask, subtract=True, extra_rows=()
             data = read_block(dsec, info, k0, k1, y0, y1)
             var = np.asarray(vsec[k0:k1, y0:y1, :], dtype=np.float64)
             flux_sum[k0:k1] = np.sum(data[:, gal], axis=1)
+            n_finite[k0:k1] = np.count_nonzero(np.isfinite(data[:, gal]), axis=1)
             var_sum[k0:k1] = np.sum(var[:, gal], axis=1)
             if n_clean:
                 bg = data[:, cln]
@@ -470,6 +524,7 @@ def extract_spectrum(info, galaxy_mask, clean_mask, subtract=True, extra_rows=()
         "stat_bg_mean": stat_bg_mean * s * s,
         "n_gal": n_gal,
         "n_clean": n_clean,
+        "n_gal_finite": n_finite,
         "subtracted": subtracted,
         "white": white * s,
         "rows": (y0, y1),

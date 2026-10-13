@@ -35,8 +35,9 @@ muse:
   # stat: spaxels need finite DATA and STAT > 0 (most planes) to enter the galaxy segment,
   # the background annulus or the white light; the spectrum stage stops when more than 10% of
   # the galaxy segment is invalid. stat_edge: the same masks, but a segment that straddles the
-  # cube's edge is extracted from its valid part (warning) -- set it per target. none: legacy
-  # behaviour (every spaxel).
+  # cube's edge is extracted from its valid part (warning), leaving out too the spaxels without
+  # data on more than 0.5% of the wavelengths (the footprint edge moves with wavelength) -- set
+  # it per target. none: legacy behaviour (every spaxel).
   valid_spaxels: stat
 
 segmap:
