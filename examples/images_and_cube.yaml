@@ -1,0 +1,41 @@
+# A galaxy with broadband images, a segmentation map and an IFU cube.
+target:
+  name: mygalaxy            # also the name of the output directory
+  ra: 150.0                 # degrees
+  dec: 2.0
+  z: 0.300
+paths:
+  data_dir: /path/to/data   # relative paths below are read from here
+
+muse:
+  cube: cube.fits           # DATA and STAT extensions
+  wave_medium: air          # air | vacuum: the cube's wavelength convention
+segmap:
+  file: seg.fits            # the galaxy is the segment under (ra, dec)
+
+reddening:
+  source: table             # every band gives its own a_lambda
+bands:
+  - key: g
+    label: '$g$'
+    image: g.fits
+    filter_curve: 'markhor:filters/decam_g.txt'
+    flux_method: as_is      # as_is | dn_over_exptime | dn_gain_over_exptime
+    mag_method: zeropoint   # zeropoint | header_zp | photflam
+    zp: 30.0
+    a_lambda: 0.065         # Galactic extinction [mag]
+  - key: r
+    label: '$r$'
+    image: r.fits
+    filter_curve: 'markhor:filters/decam_r.txt'
+    flux_method: as_is
+    mag_method: zeropoint
+    zp: 30.0
+    a_lambda: 0.043
+
+# astrometry:               # for a small cube that holds too few sources to measure its offset
+#   include_muse: false
+#   region: all
+
+bagpipes:
+  photometry: flux          # fit signed fluxes, so non-detections can enter

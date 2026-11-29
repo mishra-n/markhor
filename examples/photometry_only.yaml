@@ -1,0 +1,23 @@
+# A galaxy with photometry only: a stellar mass and an SED star-formation rate, no emission lines.
+target:
+  name: mygalaxy
+  ra: 150.0
+  dec: 2.0
+  z: 0.300
+paths:
+  data_dir: /path/to/data
+
+photometry_source: table
+phot_table:
+  file: phot.csv
+bands:
+  - {key: g, label: '$g$', filter_curve: 'markhor:filters/decam_g.txt'}
+  - {key: r, label: '$r$', filter_curve: 'markhor:filters/decam_r.txt'}
+  - {key: i, label: '$i$', filter_curve: 'markhor:filters/decam_i.txt'}
+  - {key: z, label: '$z$', filter_curve: 'markhor:filters/decam_z.txt'}
+
+spectrum_source: none       # the spectrum, line, SFR and metallicity stages are n/a
+
+bagpipes:
+  photometry: flux
+  use_spectrum: false

@@ -1,0 +1,31 @@
+# A galaxy with a table of band fluxes and a 1-D spectrum.
+target:
+  name: mygalaxy
+  ra: 150.0
+  dec: 2.0
+  z: 0.300
+paths:
+  data_dir: /path/to/data
+
+photometry_source: table
+phot_table:
+  file: phot.csv            # band, fnu_ujy, fnu_ujy_err (or mag_ab, mag_ab_err), optional a_lambda
+  # dereddened: true        # if the fluxes are already corrected for Galactic extinction
+bands:                      # a band is its key (as in the table) and its filter curve
+  - {key: g, label: '$g$', filter_curve: 'markhor:filters/decam_g.txt'}
+  - {key: r, label: '$r$', filter_curve: 'markhor:filters/decam_r.txt'}
+  - {key: i, label: '$i$', filter_curve: 'markhor:filters/decam_i.txt'}
+  - {key: z, label: '$z$', filter_curve: 'markhor:filters/decam_z.txt'}
+
+spectrum_source: slit       # a 1-D spectrum from any instrument
+slit:
+  file: spec1d.fits         # FITS table or text file: wave, flux, err (see docs/inputs.md)
+  format: table
+  medium: vacuum            # vacuum | air
+  flux: relative            # relative | absolute
+  lsf_fwhm: 3.0             # line-spread function FWHM [Angstrom]
+  lsf_floor: 1.0
+
+bagpipes:
+  photometry: flux
+  use_spectrum: false       # required: a 1-D spectrum's lines are scaled by the photometric fit
