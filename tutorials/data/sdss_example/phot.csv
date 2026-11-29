@@ -1,0 +1,8 @@
+# SDSS DR17 cModel magnitudes of plate 394 MJD 51913 fibre 541 (ra 13.887607, dec -0.0054925365, z 0.06272876)
+# mag_ab = SDSS magnitude + the AB offset (u -0.04, z +0.02); a_lambda = SDSS `extinction`
+band,mag_ab,mag_ab_err,a_lambda
+u,18.7359,0.0252,0.0942
+g,17.6714,0.0056,0.0734
+r,17.1766,0.0053,0.0508
+i,16.8054,0.0055,0.0377
+z,16.5722,0.0144,0.0281

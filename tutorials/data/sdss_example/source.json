@@ -1,0 +1,13 @@
+{
+  "ra": 13.887607,
+  "dec": -0.0054925365,
+  "z": 0.06272876,
+  "z_err": 5.139197e-06,
+  "query": "SELECT s.ra, s.dec, s.z, s.zErr, p.cModelMag_u, p.cModelMagErr_u, p.extinction_u, p.cModelMag_g, p.cModelMagErr_g, p.extinction_g, p.cModelMag_r, p.cModelMagErr_r, p.extinction_r, p.cModelMag_i, p.cModelMagErr_i, p.extinction_i, p.cModelMag_z, p.cModelMagErr_z, p.extinction_z FROM SpecObj AS s JOIN PhotoObj AS p ON s.bestObjID = p.objID WHERE s.plate = 394 AND s.mjd = 51913 AND s.fiberID = 541",
+  "plate": 394,
+  "mjd": 51913,
+  "fiber": 541,
+  "spectrum_url": "https://data.sdss.org/sas/dr17/sdss/spectro/redux/26/spectra/lite/0394/spec-0394-51913-0541.fits",
+  "photometry_url": "https://skyserver.sdss.org/dr17/SkyServerWS/SearchTools/SqlSearch",
+  "fetched": "2026-11-29"
+}
