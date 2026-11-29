@@ -139,20 +139,91 @@ def read_cosmos(hdul, obj):
     return out
 
 
+TABLE_WAVE = ("wave", "wavelength", "lambda", "lam")
+TABLE_ERR = ("err", "error", "sigma", "flux_err", "ferr")
+
+
+def _table_spec(get, names, where):
+    """The spectrum dict of a table whose columns ``names`` (lower case) are read with ``get``."""
+    def first(candidates):
+        for n in candidates:
+            if n in names:
+                return np.array(get(n), dtype=float)
+        return None
+    wave = first(TABLE_WAVE)
+    if wave is None and "loglam" in names:               # log10 wavelength (SDSS spectra)
+        wave = 10.0 ** np.array(get("loglam"), dtype=float)
+    flux, err = first(("flux",)), first(TABLE_ERR)
+    if err is None and "ivar" in names:                   # inverse variance; <= 0 means no weight
+        ivar = np.array(get("ivar"), dtype=float)
+        err = np.where(ivar > 0, 1.0 / np.sqrt(np.where(ivar > 0, ivar, 1.0)), 0.0)
+    if wave is None or flux is None or err is None:
+        raise SlitError("{}: a table spectrum needs a wavelength column ({} or loglam), flux, and an error "
+                        "column ({} or ivar); it has {}".format(where, ", ".join(TABLE_WAVE),
+                                                             ", ".join(TABLE_ERR), ", ".join(names)))
+    if not np.all(np.diff(wave) > 0):
+        raise SlitError("{}: the wavelengths must increase".format(where))
+    mask = first(("mask",))
+    return {"wave": wave, "flux": flux, "err": err, "model": None, "raw": None, "rawerr": None,
+            "sky": first(("sky",)), "tool_good": (mask == 1) if mask is not None else None, "header": {}}
+
+
+def read_table(path, member=None):
+    """slit.format table: any 1-D spectrum, as a FITS binary table (the first table HDU) or a text
+    file with a header line naming its columns (whitespace or comma separated, '#' comments).
+
+    Columns, by name in any case: the wavelength in Angstrom (wave, wavelength, lambda or lam; or
+    loglam = log10 of it), flux, the 1 sigma error (err, error, sigma, flux_err or ferr; or ivar, the
+    inverse variance), and optionally mask (1 = good pixel) and sky (a sky spectrum on the same
+    wavelengths: its lines give the LSF). The medium of the wavelengths is slit.medium."""
+    text = None
+    if not member:
+        with open(str(path), "rb") as fh:
+            if fh.read(6) != b"SIMPLE":
+                fh.seek(0)
+                text = fh.read().decode("utf-8", "replace")
+    if text is None:
+        with open_fits(path, member) as hdul:
+            tables = [h for h in hdul if getattr(h, "columns", None) is not None and h.data is not None]
+            if not tables:
+                raise SlitError("{}: no table HDU".format(path))
+            d = tables[0].data
+            names = [n.lower() for n in d.columns.names]
+            cols = dict(zip(names, d.columns.names))
+            spec = _table_spec(lambda n: d[cols[n]], names, path)
+            spec["header"] = dict(hdul[0].header)
+        return spec
+    rows = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    if len(rows) < 2:
+        raise SlitError("{}: no data rows".format(path))
+    split = (lambda s: [c.strip() for c in s.split(",")]) if "," in rows[0] else (lambda s: s.split())
+    names = [n.lower() for n in split(rows[0])]
+    try:
+        data = np.array([[float(c) for c in split(r)] for r in rows[1:]], dtype=float)
+    except ValueError as exc:
+        raise SlitError("{}: {} (the first line must name the columns)".format(path, exc))
+    if data.ndim != 2 or data.shape[1] != len(names):
+        raise SlitError("{}: {} column names but rows of {} values".format(path, len(names), data.shape[-1]))
+    return _table_spec(lambda n: data[:, names.index(n)], names, path)
+
+
 def read(slit):
     """The spectrum of a ``slit`` config block as a dict of arrays (wave, flux, err, sky, raw,
     rawerr, model, tool_good) plus ``header`` (the instrument header, from the aux file when the
     main one has none)."""
     fmt = str(slit.get("format"))
-    with open_fits(slit.get("file"), slit.get("member")) as hdul:
-        if fmt == "spec1d":
-            spec = read_spec1d(hdul)
-        elif fmt == "1dspec":
-            spec = read_1dspec(hdul)
-        elif fmt == "cosmos":
-            spec = read_cosmos(hdul, slit.get("object"))
-        else:
-            raise SlitError("unknown slit.format {!r}".format(fmt))
+    if fmt == "table":
+        spec = read_table(slit.get("file"), slit.get("member"))
+    else:
+        with open_fits(slit.get("file"), slit.get("member")) as hdul:
+            if fmt == "spec1d":
+                spec = read_spec1d(hdul)
+            elif fmt == "1dspec":
+                spec = read_1dspec(hdul)
+            elif fmt == "cosmos":
+                spec = read_cosmos(hdul, slit.get("object"))
+            else:
+                raise SlitError("unknown slit.format {!r}".format(fmt))
     aux = slit.get("aux_file")
     if aux:
         # the same object's 1dspec image (possibly in a zip: "archive::member")
@@ -381,8 +452,11 @@ def dropouts(wave, flux, err, use, min_pix=DROP_MIN_PIX, frac=DROP_FRAC, nsig=DR
 def prepare(spec, slit, z, ra, dec):
     """Masks, corrections and the LSF: the arrays and header keys of spectrum_1d.fits."""
     inst = str(slit.get("instrument"))
-    if inst not in INSTRUMENTS:
-        raise SlitError("unknown slit.instrument {!r} (known: {})".format(inst, ", ".join(INSTRUMENTS)))
+    known = INSTRUMENTS.get(inst)
+    if known is None and not slit.get("lsf_fwhm"):
+        # another instrument works with its line-spread function given
+        raise SlitError("unknown slit.instrument {!r} (known: {}); for another instrument set "
+                        "slit.lsf_fwhm".format(inst, ", ".join(INSTRUMENTS)))
     wave = np.asarray(spec["wave"], float)
     flux = np.asarray(spec["flux"], float)
     err = np.asarray(spec["err"], float)
@@ -413,7 +487,9 @@ def prepare(spec, slit, z, ra, dec):
     bits[invalid] |= BIT_INVALID
     if spec.get("tool_good") is not None:
         bits[~spec["tool_good"]] |= BIT_TOOL
-    lo, hi = slit.get("trusted_range") or INSTRUMENTS[inst]["trusted"]
+    # without a range (and for an instrument not in INSTRUMENTS) the whole spectrum is trusted
+    lo, hi = slit.get("trusted_range") or (known["trusted"] if known else
+                                           (float(np.nanmin(wave)), float(np.nanmax(wave))))
     bits[(wave < float(lo)) | (wave > float(hi))] |= BIT_RANGE
     if str(slit.get("telluric", "mask")) == "mask" and str(slit.get("flux", "relative")) == "relative":
         for a, b in TELLURIC_VAC:
@@ -440,7 +516,7 @@ def prepare(spec, slit, z, ra, dec):
         c0, c1, nl, rms = meas
         src = "sky"
     else:
-        c0, c1, nl, rms = float(slit.get("lsf_fwhm") or INSTRUMENTS[inst]["fwhm"]), 0.0, 0, 0.0
+        c0, c1, nl, rms = float(slit.get("lsf_fwhm") or known["fwhm"]), 0.0, 0, 0.0
         src = "config" if slit.get("lsf_fwhm") else "nominal"
     keys += [("LSF", lsf_string(c0, c1, floor), "fitted LSF: lsf_floor x the measured FWHM"),
              ("LSFMEAS", lsf_string(c0, c1), "FWHM(lambda) = c0 + c1 (lambda/1000 - 7) [A]"),
