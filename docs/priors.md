@@ -11,21 +11,33 @@ make the difference visible. This page says where to look.
 | `measured` | the data close the interval on both sides | median with its 16–84% range |
 | `upper` | the low side is open | an upper limit |
 | `lower` | the high side is open | a lower limit |
+| `upper_prior`, `lower_prior` | a limit whose own value moves with the bound on its open side | no value |
 | `prior_shaped` | closed on both sides, but the interval is most of the prior's | no value; name the prior |
-| `unconstrained` | the posterior is the prior | no value |
+| `unconstrained` | open on both sides | no value |
+
+Use ± only for `measured`. In a figure, draw a limit as an arrow and leave out the kinds that have
+no value.
 
 ## Lines, star-formation rate, metallicity
 
 These stages record limits themselves.
 
-- **Line fluxes** (`calib_lines/line_fluxes.csv`). `snr` is the flux median over half its 16–84%
-  range. Below about 3 a line is not detected; use its limit from `ism.json`
-  (`lines.<line>.limit`), not its median.
+- **Line fluxes.** Whether a line is detected is decided in `ism/ism.json`: `lines.<line>.detected`,
+  with `snr` the signal-to-noise of the flux as measured. An undetected line has a `limit` there;
+  use it, not the median. Do not judge a Balmer line by the `snr` column of
+  `calib_lines/line_fluxes.csv`: those fluxes have the stellar absorption under the line added
+  back, which can make an undetected line look significant.
 - **Line SFR** (`sfr/sfr.json`). `logsfr_line_kind` is `value` when the recipe line is detected.
   Below S/N 2 the SFR is a 3σ upper limit (`logsfr_line_limit`) and `logsfr_line` is null.
 - **Dust for the SFR.** `dust.method` is `balmer` when the Balmer decrement could be measured.
   When it is `none` no correction was made, and the SFR is a lower limit on the dust-corrected
   rate. `reddening.flag` is `low_snr` or `unphysical` when the decrement should not be trusted.
+- **The gas A_V cannot be negative.** Draws whose decrement falls below the Case B ratio are set
+  to zero (`dust.decrement.frac_floored`). When more than a few per cent of the draws sit at that
+  floor, the A_V is an upper limit, and the dust-corrected SFR is then a range: from the rate
+  with no dust to the 95% point of the corrected rate. `sfr.json` still reports a median for
+  both; check with `priorcheck.classify(av_gas_draws, 0, 5, physical_lo=True)` on
+  `sfr/sfr_draws.npz` (`markhor demo --compare` does this for the demo).
 - **Metallicity indices** (`ism/ism.json`). Every index has a `kind`. An index with an undetected
   line is a limit and enters the abundance fit as one.
 - **Abundance.** Read `metallicity.flags`, `in_calibration_range` and `bimodal` before quoting
@@ -40,7 +52,7 @@ The SED parameters have flat priors over fixed ranges (`bagpipes.fit_instruction
 | Parameter | Default prior |
 |---|---|
 | mass formed, log M☉ | flat on 2 to 13 |
-| age | flat in log on 0.0001 to 15 Gyr |
+| age | flat in log on 0.0001 to 15 Gyr; bagpipes cuts it at the age of the universe at the galaxy's redshift |
 | τ | flat on 0.01 to 5 Gyr |
 | stellar metallicity | flat on 0.01 to 1.2 solar |
 | A_V | flat on 0 to 2 mag |
@@ -54,46 +66,59 @@ in `sed_summary.json` are not measurements.
 ### Checking a fit
 
 ```python
-import json, numpy as np
 from markhor import priorcheck
 
-run = "runs/mygalaxy"
-post = np.load(f"{run}/sed_products/sed_posteriors.npz")
-boxes = priorcheck.sed_parameters(json.load(open(f"{run}/sed_fit/fit_settings.json"))["fit_instructions"])
-for j, name in enumerate(post["param_names"]):
-    if name in boxes:
-        lo, hi, log = boxes[name]
-        res = priorcheck.classify(post["params"][:, j], lo, hi, log=log)
-        print(f"{name:26} {res['kind']:14} {priorcheck.quote(res)}")
+results, priors = priorcheck.sed_check("runs/mygalaxy")
+print(priorcheck.format_table(results))
 ```
 
-`classify` uses two numbers:
+This prints, for every fitted parameter (the calibration and noise terms included), its kind, what
+may be quoted, and what closes each side. A side is open when any of these holds:
 
-- **width ratio:** the posterior's 16–84% width over the prior's. Near 1, the posterior is the
-  prior.
-- **edge mass:** the share of the posterior within 10% of the range of each bound (or within the
-  posterior's own 1σ width, if that is narrower). Above 5%, that side is open: the bound, not the
-  data, stops the posterior there.
+- **Edge mass.** More than 5% of the posterior lies within an edge window of the bound (10% of
+  the range, or the posterior's own 1σ width if that is narrower).
+- **Its own bound.** Dropping the samples in that window, which is the posterior as it would be
+  with the bound one window tighter, moves the 5% or 95% point on that side by more than a
+  quarter of the posterior's standard deviation.
+- **Another parameter's bound.** Dropping the samples that sit at another parameter's bound moves
+  this parameter's 5% or 95% point by more than a quarter of a standard deviation. The tail then
+  exists only because the other parameter is pressed against its range. A typical case is an age
+  whose old tail goes with τ at its upper bound.
 
-A side that is open at a physical bound (A_V cannot be negative) makes the result a limit all the
-same.
+A limit is checked once more: if tightening the open bound moves the limit itself, the limit is
+the prior's too (`upper_prior`, `lower_prior`) and has no value to quote.
 
-`markhor demo --compare` prints this table for the demo galaxy next to the true values, which is
-a good way to see what each kind looks like.
+Two bounds are physical and are treated differently: A_V cannot be negative, and stars cannot be
+older than the universe. A posterior that reaches such a bound gives a limit that may be quoted,
+with the bound named. `sed_check` uses the bounds the fit really had (`priorcheck.sed_priors`).
+
+When no parameter is flagged and both sides are closed, the width ratio decides: a posterior
+wider than half its prior is `prior_shaped`.
+
+`markhor demo --compare` prints these kinds for the demo galaxy next to the true values, which is
+a good way to see what each one looks like.
 
 ### Derived quantities
 
 The stellar mass and the SED star-formation rate are computed from several parameters, so they
-have no prior range of their own, and `priorcheck` does not classify them. As a guide:
+have no prior range of their own. `sed_check` checks them against the other parameters' bounds
+only (the third test above) and marks them `derived`. Read their values as "given the model and
+its ranges":
 
-- The **stellar mass** follows the mass formed. If `massformed` is `measured`, so is the mass,
-  to within the mass-to-light uncertainty the other parameters carry.
-- The **SED star-formation rate** depends on age and τ. If those are unconstrained, the SED SFR
-  is largely set by their priors. Prefer the line SFR when there is one.
+- The **stellar mass** follows the mass formed, with a mass-to-light ratio that depends on age,
+  τ and metallicity. When those are limits, the mass can still shift by several hundredths of a
+  dex if their ranges change.
+- The **SED star-formation rate** depends on age and τ. With photometry alone those are usually
+  limits, and the SED SFR is then largely set by their ranges. Prefer the line SFR when there is
+  one.
 
-To be sure about a value that matters, refit with the prior ranges changed
-(`bagpipes.fit_instructions`) and see whether the value moves with them. A measurement stays put;
-a prior-set value follows the range.
+### The rerun check
+
+The checks above are a screen. They look only at the samples of one fit, so they cannot see a
+dependence on a bound the samples do not reach, and they cannot replace the direct test: refit
+with the ranges widened (`bagpipes.fit_instructions`) and compare. A measurement stays put; a
+prior-set value follows the range. Do this before a value goes into a paper, and quote a value
+that moved with the range it assumes. Tutorial 04 does it for the demo galaxy.
 
 ### The calibration polynomial
 
@@ -103,11 +128,18 @@ the spectrum and the photometry disagree by more than the range allows, and the 
 trusted: look for an aperture mismatch, a background problem or a bad band before widening it.
 `sed_products/calib_samples.npz` has the samples (`coefs`).
 
+The noise term `noise:scaling` multiplies the spectrum's errors and cannot go below 1. A value
+sitting at 1 means the errors needed no inflation. `sed_check` reports it as `upper_prior`, which
+is expected there and not a problem with the fit.
+
 ## Results that depend on the model
 
 A kind of `measured` says the data constrain the parameter within the model. It does not say the
 model is right. The stellar mass assumes the star-formation history family and the initial mass
-function; the line SFR assumes the Kennicutt & Evans calibration and Case B ratios; the abundance
-assumes the Curti et al. calibrations, whose own scatter (about 0.1 dex) is in the quoted
-interval; and a 1-D spectrum's line fluxes assume the slit saw the same equivalent widths as the
-whole galaxy.
+function; the line SFR assumes the Kennicutt & Evans calibration and Case B ratios; and a 1-D
+spectrum's line fluxes assume the slit saw the same equivalent widths as the whole galaxy.
+
+The abundance assumes the Curti et al. calibrations. Each index's scatter enters the fit, but the
+indices are treated as independent, so with several of them the quoted interval can be a few
+hundredths of a dex. That is smaller than the roughly 0.1 dex by which strong-line calibrations
+differ from one another, which is the uncertainty to keep in mind when comparing with other work.

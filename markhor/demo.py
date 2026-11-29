@@ -457,10 +457,18 @@ def compare(run_dir, truth):
 
     ``run_dir`` is the target's run directory (<output_root>/demo_ifu or demo_table). Returns a list
     of dicts: quantity, truth, p16, p50, p84, kind, quote and note. ``kind`` says how the value may
-    be read: for the fitted SED parameters it is markhor.priorcheck's (measured, upper, lower,
-    prior_shaped, unconstrained); for the line results it is the kind the pipeline recorded
-    (value or limit); ``derived`` marks quantities computed from several parameters, whose prior is
-    not checked here. Stages that did not run are left out.
+    be read:
+
+    - the fitted SED parameters, the stellar mass and the SED star-formation rate get the kind of
+      markhor.priorcheck.sed_check (measured, upper, lower, upper_prior, lower_prior, prior_shaped,
+      unconstrained); the mass and the rate are derived from several parameters and are checked
+      against those parameters' bounds only, so their quote says "given the model and its boxes";
+    - a line is ``measured`` when the ism stage detected it, else ``upper`` with its limit;
+    - the gas A_V is checked against its physical floor of zero;
+    - the line star-formation rate is ``measured`` when the dust correction is; when the gas A_V is
+      an upper limit it is a ``range``, from the rate without dust to the 95% point with dust.
+
+    Stages that did not run are left out.
     """
     import csv
     from markhor import priorcheck
@@ -501,52 +509,87 @@ def compare(run_dir, truth):
             add("z-image offset {} [arcsec]".format(axis), true, v - e, v, v + e, "measured",
                 note="measured offset +- 1 sigma")
 
-    # --- the fitted SED parameters, each against its prior box
+    # --- the SED fit: every fitted parameter against its prior and the other parameters' bounds
     post = run_dir / "sed_products" / "sed_posteriors.npz"
-    settings = load("sed_fit", "fit_settings.json")
-    if post.is_file() and settings:
-        boxes = priorcheck.sed_parameters(settings["fit_instructions"])
+    if post.is_file() and (run_dir / "sed_fit" / "fit_settings.json").is_file():
+        results, priors = priorcheck.sed_check(run_dir)
         true = {"exponential:age": truth["sed"]["age"], "exponential:tau": truth["sed"]["tau"],
                 "exponential:massformed": truth["sed"]["massformed"],
-                "exponential:metallicity": truth["sed"]["metallicity"], "dust:Av": truth["sed"]["Av"]}
-        with np.load(str(post), allow_pickle=False) as d:
-            names = [str(n) for n in d["param_names"]]
-            for j, name in enumerate(names):
-                if name not in boxes:
-                    continue
-                lo, hi, log = boxes[name]
-                res = priorcheck.classify(d["params"][:, j], lo, hi, log=log)
-                add(name, true.get(name), res["p16"], res["p50"], res["p84"], res["kind"], priorcheck.quote(res),
-                    "prior: flat in {} on [{:g}, {:g}]; width ratio {:.2f}".format(
-                        "log10" if log else "the value", lo, hi, res["width_ratio"]))
-            for key, label, true_value in (("logmstar", "log M* [Msun]", truth["sed"]["logmstar"]),
-                                           ("logsfr", "log SFR (SED, 100 Myr) [Msun/yr]", truth["sed"]["log_sfr"])):
-                p16, p50, p84 = np.percentile(d[key], [16, 50, 84])
-                add(label, true_value, float(p16), float(p50), float(p84), "derived",
-                    quote="{:.2f} [{:.2f}, {:.2f}]; prior not checked".format(p50, p16, p84),
-                    note="from several fitted parameters; its prior is not checked here")
+                "exponential:metallicity": truth["sed"]["metallicity"], "dust:Av": truth["sed"]["Av"],
+                # the calibration undoes the flux error put into the cube (to first order)
+                "calib:0": 1.0 / CUBE_CALIB[0], "calib:1": -CUBE_CALIB[1] / CUBE_CALIB[0],
+                "logmstar": truth["sed"]["logmstar"], "logsfr": truth["sed"]["log_sfr"]}
+        labels = {"logmstar": "log M* [Msun]", "logsfr": "log SFR (SED, 100 Myr) [Msun/yr]"}
+        for name, res in results.items():
+            quote = priorcheck.quote(res)
+            if res["derived"]:
+                if res["kind"] in priorcheck.QUOTABLE:
+                    quote += ", given the model and its boxes"
+                note = "derived from several parameters; checked against their bounds only"
+            else:
+                prior = priors[name]
+                if prior["gaussian"] is not None:
+                    shape = "Gaussian({:g}, {:g}) on [{:g}, {:g}]".format(prior["gaussian"][0], prior["gaussian"][1],
+                                                                        prior["lo"], prior["hi"])
+                else:
+                    shape = "flat in {} on [{:g}, {:.4g}]".format("log10" if prior["log"] else "the value",
+                                                                 prior["lo"], prior["hi"])
+                note = "prior: {}{}; width ratio {:.2f}".format(
+                    shape, " ({})".format(prior["note"]) if prior["note"] else "", res["width_ratio"])
+            for side in ("lo", "hi"):
+                if res["why_" + side]:
+                    note += "; {} side {}".format("low" if side == "lo" else "high", priorcheck.side_text(res, side))
+            add(labels.get(name, name), true.get(name), res["p16"], res["p50"], res["p84"], res["kind"], quote, note)
 
-    # --- lines
+    # --- lines: a line counts as detected when the ism stage says so (its S/N is that of the
+    # measured flux, before the stellar absorption under a Balmer line is added back)
     table = run_dir / "calib_lines" / "line_fluxes.csv"
+    ism = load("ism", "ism.json")
     if table.is_file():
         with open(str(table)) as fh:
             for r in csv.DictReader(fh):
-                if r["line"] in ("OII_3727", "OII_3729", "Hbeta", "OIII_5008", "Halpha", "NII_6585"):
-                    snr = float(r["snr"])
-                    add("F({}) [1e-17 erg/s/cm2]".format(r["line"]),
-                        truth["lines"][r["line"]]["flux_observed"] * 1e17,
-                        float(r["flux_p16"]) * 1e17, float(r["flux_p50"]) * 1e17, float(r["flux_p84"]) * 1e17,
-                        "measured" if snr >= 3 else "upper", note="calibrated flux; S/N {:.0f}".format(snr))
+                if r["line"] not in ("OII_3727", "OII_3729", "Hbeta", "OIII_5008", "Halpha", "NII_6585"):
+                    continue
+                entry = ((ism or {}).get("lines") or {}).get(r["line"])
+                snr = float(entry["snr"]) if entry else float(r["snr"])
+                detected = bool(entry["detected"]) if entry else snr >= 3
+                quote, note = None, "calibrated flux; S/N {:.1f}".format(snr)
+                if not detected:
+                    limit = (entry or {}).get("limit") or {}
+                    quote = ("< {:.3g} ({:g} sigma, as observed)".format(limit["flux_obs"] * 1e17, limit["nsigma"])
+                             if limit.get("flux_obs") is not None else "not detected")
+                add("F({}) [1e-17 erg/s/cm2]".format(r["line"]),
+                    truth["lines"][r["line"]]["flux_observed"] * 1e17,
+                    float(r["flux_p16"]) * 1e17, float(r["flux_p50"]) * 1e17, float(r["flux_p84"]) * 1e17,
+                    "measured" if detected else "upper", quote=quote, note=note)
     sfr = load("sfr", "sfr.json")
     if sfr:
+        dust = sfr.get("dust") or {}
+        draws = run_dir / "sfr" / "sfr_draws.npz"
+        av_res = None
+        if dust.get("av_gas") and draws.is_file():
+            with np.load(str(draws), allow_pickle=False) as d:
+                av_draws, sfr_draws, a_line = d["av_gas"], d["logsfr"], d["a_line"]
+            # zero is a physical floor; the upper end of the range only gives the check a box
+            av_res = priorcheck.classify(av_draws, 0.0, max(5.0, 2.0 * float(np.max(av_draws))), physical_lo=True)
         kind = {"value": "measured"}.get(sfr.get("logsfr_line_kind"), sfr.get("logsfr_line_kind"))
+        quote, note = None, "dust: {}".format(dust.get("method"))
+        if kind == "measured" and av_res is not None and av_res["kind"] != "measured":
+            # the dust correction is a limit: the rate lies between no dust and the corrected rate
+            ok = np.isfinite(sfr_draws) & np.isfinite(a_line)
+            low = float(np.percentile((sfr_draws - 0.4 * a_line)[ok], 5))
+            high = float(np.percentile(sfr_draws[ok], 95))
+            kind, quote = "range", "{:.2f} to {:.2f} (no dust, 5%, to with dust, 95%)".format(low, high)
+            note += "; the gas A_V is an upper limit, so the dust correction is too"
         add("log SFR ({}) [Msun/yr]".format(sfr.get("line")), truth["gas"]["log_sfr_halpha"],
-            *_pct(sfr.get("logsfr_line")), kind=kind, note="dust: {}".format((sfr.get("dust") or {}).get("method")))
-        av = (sfr.get("dust") or {}).get("av_gas")
-        if av:
-            add("A_V (gas, Balmer decrement) [mag]", truth["gas"]["Av"], *_pct(av), kind="measured",
-                note="from {}".format("/".join(((sfr.get("dust") or {}).get("decrement") or {}).get("lines", []))))
-    ism = load("ism", "ism.json")
+            *_pct(sfr.get("logsfr_line")), kind=kind, quote=quote, note=note)
+        if dust.get("av_gas"):
+            lines_used = "/".join((dust.get("decrement") or {}).get("lines", []))
+            add("A_V (gas, Balmer decrement) [mag]", truth["gas"]["Av"], *_pct(dust["av_gas"]),
+                kind=av_res["kind"] if av_res else "measured",
+                quote=priorcheck.quote(av_res) if av_res else None,
+                note="from {}; {:.0f}% of the draws at the floor of zero".format(
+                    lines_used, 100.0 * float((dust.get("decrement") or {}).get("frac_floored") or 0.0)))
     if ism and (ism.get("metallicity") or {}).get("available"):
         m = ism["metallicity"]
         lo, hi = m["grid"][0], m["grid"][1]
@@ -580,10 +623,11 @@ def print_compare(demo_dir, output_root=None):
     root = Path(output_root) if output_root else load_settings().output_root
     found = 0
     for name in ("demo_ifu", "demo_table"):
-        if (root / name).is_dir():
+        rows = compare(root / name, truth) if (root / name).is_dir() else []
+        if rows:                     # a folder with no products yet (a dry run made it) is not a run
             found += 1
             print("== {} ({})".format(name, root / name))
-            print(format_compare(compare(root / name, truth)))
+            print(format_compare(rows))
     if not found:
         print("no demo_ifu or demo_table run under {}: run the demo targets first".format(root))
     return 0 if found else 1
