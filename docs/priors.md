@@ -36,8 +36,8 @@ These stages record limits themselves.
   to zero (`dust.decrement.frac_floored`). When more than a few per cent of the draws sit at that
   floor, the A_V is an upper limit, and the dust-corrected SFR is then a range: from the rate
   with no dust to the 95% point of the corrected rate. `sfr.json` still reports a median for
-  both; check with `priorcheck.classify(av_gas_draws, 0, 5, physical_lo=True)` on
-  `sfr/sfr_draws.npz` (`markhor demo --compare` does this for the demo).
+  both; `priorcheck.line_sfr_check("runs/mygalaxy")` does the check and returns the A_V's kind
+  and the range.
 - **Metallicity indices** (`ism/ism.json`). Every index has a `kind`. An index with an undetected
   line is a limit and enters the abundance fit as one.
 - **Abundance.** Read `metallicity.flags`, `in_calibration_range` and `bimodal` before quoting
@@ -94,8 +94,10 @@ Two bounds are physical and are treated differently: A_V cannot be negative, and
 older than the universe. A posterior that reaches such a bound gives a limit that may be quoted,
 with the bound named. `sed_check` uses the bounds the fit really had (`priorcheck.sed_priors`).
 
-When no parameter is flagged and both sides are closed, the width ratio decides: a posterior
-wider than half its prior is `prior_shaped`.
+When both sides are closed, the width ratio decides: a posterior wider than half its prior is
+`prior_shaped`. For a prior that is flat in log (the age), the widths are also compared in the
+value itself. A posterior that is narrow in log but as wide as the prior in the value would move
+under a prior flat in the value, so its interval depends on that choice and is `prior_shaped` too.
 
 `markhor demo --compare` prints these kinds for the demo galaxy next to the true values, which is
 a good way to see what each one looks like.

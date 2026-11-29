@@ -10,7 +10,10 @@ close it or something else does, and turns the answers into a kind:
   upper_prior,    a limit whose own value moves with the   no value: the limit is the prior's
   lower_prior     bound on its open side
   prior_shaped    both sides closed, but the interval is   no value: say which prior sets it
-                  more than half the prior's
+                  more than half the prior's (for a prior
+                  flat in log, also when it is that wide
+                  in the value itself: the interval then
+                  depends on the prior being flat in log)
   unconstrained   both sides open                          no value
 
 A side is open when any of these holds (the samples must be joint posterior draws):
@@ -111,6 +114,11 @@ def _own(x, prior):
         width_ratio = float((u84 - u16) / (0.68 * box))
     sd = max(_spread(x), 1e-300)
     q05, q95 = np.percentile(x, [5, 95])
+    # a prior flat in log: the same comparison in the value itself, central 90% widths. A posterior
+    # narrow in log but as wide as the prior in the value would move under a prior flat in the value.
+    width_ratio_linear = None
+    if log and prior["gaussian"] is None:
+        width_ratio_linear = float((q95 - q05) / (10.0 ** (a + 0.95 * box) - 10.0 ** (a + 0.05 * box)))
     # the peak density across the box, in the variable the prior is flat in (bins fine enough for a
     # narrow posterior, coarse enough to hold ~50 samples each)
     unit = np.clip((u - a) / box, 0.0, 1.0)
@@ -118,7 +126,8 @@ def _own(x, prior):
                        DENSITY_BINS, 400))
     bins = max(DENSITY_BINS, min(bins, unit.size // 50))
     peak = float(np.histogram(unit, bins=bins, range=(0.0, 1.0), density=True)[0].max())
-    out = {"width_ratio": float(width_ratio), "mass_lo": float(np.mean(in_lo)), "mass_hi": float(np.mean(in_hi)),
+    out = {"width_ratio": float(width_ratio), "width_ratio_linear": width_ratio_linear,
+           "mass_lo": float(np.mean(in_lo)), "mass_hi": float(np.mean(in_hi)),
            "in_lo": in_lo, "in_hi": in_hi, "sd": sd, "why_lo": [], "why_hi": []}
     for side, cut, mass, q, pct in (("lo", in_lo, out["mass_lo"], q05, 5), ("hi", in_hi, out["mass_hi"], q95, 95)):
         density = mass / (window / box) / peak if peak > 0 else 0.0
@@ -166,7 +175,7 @@ def _finish(x, prior, own, held_lo, held_hi):
         kind = "upper"
     elif open_hi:
         kind = "lower"
-    elif prior is not None and own["width_ratio"] > SHAPED_RATIO:
+    elif prior is not None and max(own["width_ratio"], own["width_ratio_linear"] or 0.0) > SHAPED_RATIO:
         kind = "prior_shaped"
     else:
         kind = "measured"
@@ -187,6 +196,7 @@ def _finish(x, prior, own, held_lo, held_hi):
                     ("at_physical_lo", False), ("at_physical_hi", False), ("prior", None), ("prior_flat_in", None)])
     else:
         out.update([("derived", False), ("width_ratio", own["width_ratio"]),
+                    ("width_ratio_linear", own["width_ratio_linear"]),
                     ("mass_lo", own["mass_lo"]), ("mass_hi", own["mass_hi"]),
                     ("density_lo", own["density_lo"]), ("density_hi", own["density_hi"]),
                     # the side is open only because the posterior reaches its own physical bound
@@ -210,9 +220,9 @@ def _clean(samples):
 def classify(samples, lo, hi, log=False, physical_lo=False, physical_hi=False, gaussian=None):
     """The kind of ONE parameter from its posterior ``samples`` and its prior on [lo, hi] (see
     make_prior). Returns a dict: kind, open_lo / open_hi with the reasons (why_lo, why_hi),
-    width_ratio, mass_lo, mass_hi (the posterior shares in the two edge windows), density_lo,
-    density_hi (its density there over its peak density), at_physical_lo / at_physical_hi, and p05,
-    p16, p50, p84, p95. The other parameters of the fit are not looked at:
+    width_ratio (and width_ratio_linear for a prior flat in log), mass_lo, mass_hi (the posterior
+    shares in the two edge windows), density_lo, density_hi (its density there over its peak
+    density), at_physical_lo / at_physical_hi, and p05, p16, p50, p84, p95. The other parameters of the fit are not looked at:
     use ``check`` (or ``sed_check``) for a whole fit."""
     prior = make_prior(lo, hi, log, physical_lo, physical_hi, gaussian)
     x = _clean(samples)
@@ -271,11 +281,15 @@ def quote(result, digits=2):
     if kind == "lower":
         text = ("> " + f + " (5%)").format(result["p05"])
         if result.get("at_physical_hi"):
-            text += "; cannot be above {:.3g}".format(result["prior"][1])
+            text += "; cannot be above {:.4g}".format(result["prior"][1])
         return text
     if kind in ("upper_prior", "lower_prior"):
         return "not measured: the limit follows its prior bound"
     if kind == "prior_shaped":
+        linear = result.get("width_ratio_linear") or 0.0
+        if linear > max(result["width_ratio"], SHAPED_RATIO):
+            return ("not measured: as wide as the prior in the value itself ({:.0f}% of its width); "
+                    "the interval depends on the prior being flat in log".format(100 * linear))
         return "not measured: the interval is the prior's ({:.0f}% of its width)".format(100 * result["width_ratio"])
     return "not measured: open on both sides"
 
@@ -361,6 +375,37 @@ def sed_priors(fit_instructions, z=None):
 
 
 DERIVED = OrderedDict([("logmstar", "log M*"), ("logsfr", "log SFR (SED)")])
+
+
+def line_sfr_check(run_dir):
+    """The gas A_V and the line star-formation rate of a finished run (``<run_dir>/sfr/``).
+
+    The A_V from the Balmer decrement cannot be negative: draws below the Case B ratio are set to
+    zero. It is classified against that physical floor. When it is an upper limit, so is the dust
+    correction, and the corrected rate is a ``range``: from the 5% point of the rate without dust
+    to the 95% point of the rate with it. Returns a dict: ``av`` (a ``classify`` result, or None
+    when no decrement was measured), ``kind`` (measured, range, or what sfr.json records for a
+    line that is not detected), ``low`` and ``high`` (the range, else None) and ``quote``."""
+    run_dir = Path(run_dir)
+    with open(str(run_dir / "sfr" / "sfr.json")) as fh:
+        sfr = json.load(fh)
+    dust = sfr.get("dust") or {}
+    kind = {"value": "measured"}.get(sfr.get("logsfr_line_kind"), sfr.get("logsfr_line_kind"))
+    out = OrderedDict([("av", None), ("kind", kind), ("low", None), ("high", None), ("quote", None)])
+    draws = run_dir / "sfr" / "sfr_draws.npz"
+    if not (dust.get("av_gas") and draws.is_file()):
+        return out
+    with np.load(str(draws), allow_pickle=False) as d:
+        av, logsfr, a_line = d["av_gas"], d["logsfr"], d["a_line"]
+    # zero is the physical floor; the upper end of the box only gives the check a range
+    out["av"] = classify(av, 0.0, max(5.0, 2.0 * float(np.nanmax(av))), physical_lo=True)
+    if kind == "measured" and out["av"]["kind"] != "measured":
+        ok = np.isfinite(logsfr) & np.isfinite(a_line)
+        out["low"] = float(np.percentile((logsfr - 0.4 * a_line)[ok], 5))
+        out["high"] = float(np.percentile(logsfr[ok], 95))
+        out["kind"] = "range"
+        out["quote"] = "{:.2f} to {:.2f} (no dust, 5%, to with dust, 95%)".format(out["low"], out["high"])
+    return out
 
 
 def sed_check(run_dir):

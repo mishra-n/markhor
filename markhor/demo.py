@@ -452,6 +452,15 @@ def _pct(d):
     return (d["p16"], d["p50"], d["p84"]) if d else (None, None, None)
 
 
+def _plus_minus(p16, p50, p84):
+    """'value +up -down' with as many decimals as show two figures of the smaller error."""
+    up, down = p84 - p50, p50 - p16
+    small = min(abs(up), abs(down))
+    decimals = int(min(6, max(0, 1 - math.floor(math.log10(small))))) if small > 0 else 3
+    f = "{:." + str(decimals) + "f}"
+    return (f + " +" + f + " -" + f).format(p50, up, down)
+
+
 def compare(run_dir, truth):
     """Recovered values of one finished run next to the truth.
 
@@ -479,7 +488,7 @@ def compare(run_dir, truth):
         if p50 is None:
             return
         if quote is None:
-            quote = "{:.3g} +{:.2g} -{:.2g}".format(p50, p84 - p50, p50 - p16)
+            quote = _plus_minus(p16, p50, p84)
         rows.append(OrderedDict([("quantity", quantity), ("truth", true), ("p16", p16), ("p50", p50), ("p84", p84),
                                  ("kind", kind), ("quote", quote), ("note", note)]))
 
@@ -565,29 +574,17 @@ def compare(run_dir, truth):
     sfr = load("sfr", "sfr.json")
     if sfr:
         dust = sfr.get("dust") or {}
-        draws = run_dir / "sfr" / "sfr_draws.npz"
-        av_res = None
-        if dust.get("av_gas") and draws.is_file():
-            with np.load(str(draws), allow_pickle=False) as d:
-                av_draws, sfr_draws, a_line = d["av_gas"], d["logsfr"], d["a_line"]
-            # zero is a physical floor; the upper end of the range only gives the check a box
-            av_res = priorcheck.classify(av_draws, 0.0, max(5.0, 2.0 * float(np.max(av_draws))), physical_lo=True)
-        kind = {"value": "measured"}.get(sfr.get("logsfr_line_kind"), sfr.get("logsfr_line_kind"))
-        quote, note = None, "dust: {}".format(dust.get("method"))
-        if kind == "measured" and av_res is not None and av_res["kind"] != "measured":
-            # the dust correction is a limit: the rate lies between no dust and the corrected rate
-            ok = np.isfinite(sfr_draws) & np.isfinite(a_line)
-            low = float(np.percentile((sfr_draws - 0.4 * a_line)[ok], 5))
-            high = float(np.percentile(sfr_draws[ok], 95))
-            kind, quote = "range", "{:.2f} to {:.2f} (no dust, 5%, to with dust, 95%)".format(low, high)
+        line = priorcheck.line_sfr_check(run_dir)       # the gas A_V against its floor of zero
+        note = "dust: {}".format(dust.get("method"))
+        if line["kind"] == "range":
             note += "; the gas A_V is an upper limit, so the dust correction is too"
         add("log SFR ({}) [Msun/yr]".format(sfr.get("line")), truth["gas"]["log_sfr_halpha"],
-            *_pct(sfr.get("logsfr_line")), kind=kind, quote=quote, note=note)
+            *_pct(sfr.get("logsfr_line")), kind=line["kind"], quote=line["quote"], note=note)
         if dust.get("av_gas"):
             lines_used = "/".join((dust.get("decrement") or {}).get("lines", []))
             add("A_V (gas, Balmer decrement) [mag]", truth["gas"]["Av"], *_pct(dust["av_gas"]),
-                kind=av_res["kind"] if av_res else "measured",
-                quote=priorcheck.quote(av_res) if av_res else None,
+                kind=line["av"]["kind"] if line["av"] else "measured",
+                quote=priorcheck.quote(line["av"]) if line["av"] else None,
                 note="from {}; {:.0f}% of the draws at the floor of zero".format(
                     lines_used, 100.0 * float((dust.get("decrement") or {}).get("frac_floored") or 0.0)))
     if ism and (ism.get("metallicity") or {}).get("available"):
