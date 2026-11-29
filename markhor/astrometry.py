@@ -18,7 +18,7 @@ field), so the offsets are measured where they are used.
 
 Before 2026-10-09 the statistic was the mean after clipping at 3 x std, the centroids could
 wander without limit (onto neighbours, or cut off at the cube's NaN edge) and the S/N and
-saturation were measured at the starting position. In J0028, J0110 and J0454 a fifth to a
+saturation were measured at the starting position. In three fields a fifth to a
 third of the sources were such outliers, which the mean and std followed: the MUSE and HST
 offsets were wrong by 0.1-0.45" (found by the HST forward model of the MUSE FSF,
 markhor.fsf).

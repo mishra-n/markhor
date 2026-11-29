@@ -144,8 +144,8 @@ def qso_setup(ctx):
     if method != "psf":
         raise ValueError("photometry.qso_subtraction.method must be none or psf, not {!r}".format(method))
     from astropy.coordinates import SkyCoord
-    _cubs_qso = optional.require("markhor.fluxcal", QSO_PSF_OPTION)._cubs_qso
-    qso = _cubs_qso().get(ctx.cfg.target.field)
+    field_qso = optional.require("markhor.fluxcal", QSO_PSF_OPTION).field_qso
+    qso = field_qso().get(ctx.cfg.target.field)
     if qso is None:
         ctx.log.warning("no quasar position for field %s: no quasar subtraction", ctx.cfg.target.field)
         return None
