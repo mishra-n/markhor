@@ -1,7 +1,7 @@
-# Guide for coding agents
+# AGENTS.md
 
-This file tells an AI coding agent how this repository works and what the rules are. People can
-read it too; everything here is also in `docs/`.
+Instructions for AI coding agents working with markhor, either on the package itself or using
+it to fit galaxies. Humans should start at [README.md](README.md).
 
 ## What this is
 

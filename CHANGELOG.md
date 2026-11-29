@@ -1,8 +1,14 @@
 # Changelog
 
+markhor follows semantic versioning in spirit: while the version is 0.x, interfaces can change
+between minor versions. Changes that break existing target files or scripts are listed under
+"Changed".
+
 ## 0.1.0 (unreleased)
 
-First public version.
+First public release preparation.
+
+### Added
 
 - The pipeline: astrometry, photometry, spectrum extraction, emission-line fit, bagpipes SED fit,
   calibrated line fluxes, line star-formation rate, gas-phase metallicity and classifications,

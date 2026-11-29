@@ -1,9 +1,3 @@
-# markhor
-
-The guide for coding agents is in AGENTS.md; it applies to Claude Code as it is.
-
 @AGENTS.md
-
-Step-by-step guides are in `skills/` (`markhor-run`, `markhor-products`, `markhor-debug`). To use
-them as Claude Code skills, copy or link each folder into `.claude/skills/` in your project or into
-`~/.claude/skills/`.
+Task workflows (setting up and running a galaxy, reading the results, diagnosing a failed run) are agent skills in `skills/markhor-run/`, `skills/markhor-products/` and `skills/markhor-debug/`.
+Install them by copying or symlinking each folder into `~/.claude/skills/` (README.md, "Using it with Claude or other agents").

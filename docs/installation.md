@@ -58,7 +58,7 @@ layout otherwise. Set `MARKHOR_USETEX=0` or `1` to choose.
 ## Settings
 
 markhor needs no settings file. Without one, every stage runs under the Python that runs
-`markhor`, and the output goes to `./runs`.
+`markhor`, and the output goes to `./runs` (or to the folder named in `$MARKHOR_OUTPUT_ROOT`).
 
 To change that, copy `settings.example.yaml` to one of these places, searched in this order:
 
