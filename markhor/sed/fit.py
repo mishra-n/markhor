@@ -643,7 +643,7 @@ def seeded_multinest(seed):
     """Pass ``seed`` to the pymultinest.run call inside bagpipes' fit.fit().
 
     fit.fit() takes no seed and pymultinest.run defaults to seed=-1 (the system clock).
-    Without MultiNest bagpipes falls back to its nautilus sampler; the seed then goes to
+    Without a working MultiNest the fit uses bagpipes' nautilus sampler; the seed then goes to
     nautilus's Sampler instead (see fit_sampler).
     """
     import bagpipes  # noqa: F401
@@ -661,15 +661,30 @@ def seeded_multinest(seed):
         setattr(module, name, old)
 
 
-def fit_sampler():
-    """The sampler bagpipes will use for sampler="multinest": "multinest" when pymultinest and its
-    library load, else "nautilus" (bagpipes' own fallback)."""
+def multinest_usable():
+    """True when bagpipes imported pymultinest AND the MultiNest library behind it has its entry
+    point. pymultinest can import without the library (pip installs it as a bagpipes dependency;
+    on macOS it then binds to the running program), and the fit would fail at its first call."""
     import bagpipes  # noqa: F401
     module = sys.modules["bagpipes.fitting.fit"]
-    if getattr(module, "multinest_available", hasattr(module, "pmn")):
+    if not getattr(module, "multinest_available", hasattr(module, "pmn")):
+        return False
+    try:
+        return hasattr(sys.modules["pymultinest.run"].lib, "run")
+    except Exception:
+        return False
+
+
+def fit_sampler():
+    """The sampler to hand to bagpipes' fit.fit(): "multinest" when pymultinest and its library
+    load (multinest_usable), else "nautilus"."""
+    import bagpipes  # noqa: F401
+    module = sys.modules["bagpipes.fitting.fit"]
+    if multinest_usable():
         return "multinest"
     if not getattr(module, "nautilus_available", False):
-        raise RuntimeError("bagpipes found neither MultiNest (pymultinest) nor nautilus: install one")
+        raise RuntimeError("bagpipes found neither a working MultiNest (pymultinest and its library) "
+                           "nor nautilus: install one")
     return "nautilus"
 
 

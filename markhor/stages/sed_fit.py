@@ -70,7 +70,7 @@ def run(ctx):
         if sampler != "multinest":
             ctx.log.warning("MultiNest is not available: bagpipes samples with %s", sampler)
         with sedfit.seeded_multinest(settings["seed"]):
-            fit.fit(verbose=False, n_live=settings["n_live"], sampler="multinest")
+            fit.fit(verbose=False, n_live=settings["n_live"], sampler=sampler)
         seconds = time.time() - t0
         if not ctx.product("posterior").exists():
             raise RuntimeError("bagpipes wrote no posterior at {}".format(ctx.product("posterior")))

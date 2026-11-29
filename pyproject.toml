@@ -16,11 +16,11 @@ dependencies = [
     "scipy>=1.7",
     "astropy>=5.0",
     "matplotlib>=3.5",
-    "pandas>=1.3",
+    "pandas>=1.3,<4",
     "pyyaml>=6.0",
     "emcee>=3.1",
     "corner>=2.2",
-    "photutils>=1.6",
+    "photutils>=1.6,<4",
 ]
 
 [project.optional-dependencies]
