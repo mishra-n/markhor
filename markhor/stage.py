@@ -11,7 +11,7 @@ import time
 import traceback
 from pathlib import Path
 
-from markhor.config import MARKHOR_ROOT, load_config, load_settings
+from markhor.config import PACKAGE_ROOT, load_config, load_settings
 from markhor.context import Context
 from markhor.layout import Layout, PRODUCTS
 from markhor.manifest import code_hash, fingerprint, now, write_manifest
@@ -20,7 +20,7 @@ from markhor.registry import config_keys, external_inputs, get_stage, upstream_p
 
 def stage_code_files(stage_name):
     """Source files whose hash is recorded in the stage manifest."""
-    pkg = MARKHOR_ROOT / "markhor"
+    pkg = PACKAGE_ROOT / "markhor"
     files = [pkg / "stages" / (stage_name + ".py")]
     if (pkg / (stage_name + ".py")).is_file():
         files.append(pkg / (stage_name + ".py"))

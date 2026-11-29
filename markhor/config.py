@@ -30,7 +30,14 @@ from pathlib import Path
 
 import yaml
 
-MARKHOR_ROOT = Path(__file__).resolve().parent.parent
+# The checkout this code runs from: its `markhor/` package is what stage subprocesses import and what
+# the manifests' code hashes cover.
+PACKAGE_ROOT = Path(__file__).resolve().parent.parent
+# The repository root that `markhor:<rel>` paths, settings.yaml and the fields/, samples/ and targets/
+# directories resolve against. $MARKHOR_ROOT points a second checkout (a worktree, a test copy) at
+# another checkout's files: config hashes contain resolved paths, so they then come out the same.
+MARKHOR_ROOT = (Path(os.environ["MARKHOR_ROOT"]).resolve() if os.environ.get("MARKHOR_ROOT")
+                else PACKAGE_ROOT)
 DEFAULTS_PATH = Path(__file__).resolve().parent / "defaults.yaml"
 SETTINGS_PATH = Path(os.environ.get("MARKHOR_SETTINGS", str(MARKHOR_ROOT / "settings.yaml")))
 
@@ -619,7 +626,7 @@ class Settings(Section):
             if lib.is_dir():
                 old = env.get("LD_LIBRARY_PATH")
                 env["LD_LIBRARY_PATH"] = str(lib) + (os.pathsep + old if old else "")
-        parts = [str(MARKHOR_ROOT)]
+        parts = [str(PACKAGE_ROOT)]
         pyobs = self._data.get("pyobs") or {}
         if pyobs.get("parent"):
             parts.append(str(pyobs["parent"]))
