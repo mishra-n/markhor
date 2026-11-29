@@ -11,7 +11,7 @@ Conventions
   and gas alike: A_lambda = k(lambda) A_V / R_V.
 * Balmer decrement for two Balmer lines, one redder and one bluer:
   E(B-V) = 2.5 / (k_blue - k_red) * log10[(F_red / F_blue) / (F_red / F_blue)_CaseB].
-* Percentile summaries are {"p16", "p50", "p84"} (docs/products.md).
+* Percentile summaries are {"p16", "p50", "p84"} (docs/outputs.md).
 
 The figure stage imports ``main_sequence(logm, z, relation) -> (logsfr, sigma)`` and
 ``MAIN_SEQUENCES``.

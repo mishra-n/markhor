@@ -1,6 +1,6 @@
 """astrometry: per-band WCS offsets relative to the reference band.
 
-Writes offsets.json (docs/products.md), sources.csv (every candidate source with its
+Writes offsets.json (docs/outputs.md), sources.csv (every candidate source with its
 position, S/N, validity, centroid and offset in each image) and offsets.pdf (the
 per-source offsets behind each band's clipped mean).
 

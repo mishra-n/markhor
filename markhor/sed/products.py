@@ -36,7 +36,7 @@ moved back from its air frame with markhor.sed.fit.from_model. Same keys as the 
   bw, bf, be                 fitted MUSE spectrum x best-fit calib, inverse-variance binned
                              in bin_width bins at nominal bin centres
   model_at_bw                model_flux binned like the data: the inverse-variance mean over
-                             each bin's fitted pixels (bin_weights; before 2026-10-01 the model
+                             each bin's fitted pixels (bin_weights; in older products the model
                              at the bin centre, which drops into absorption lines)
   model_bw_err_lo/_hi        model_at_bw minus p16 / p84 minus model_at_bw of the posterior
                              spectra, binned the same way

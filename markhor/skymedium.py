@@ -1,6 +1,6 @@
 """The wavelength medium of a MUSE cube, measured from the night-sky lines in its variance.
 
-CTYPE3 is not trusted: the CUBS cubes say AWAV, but their wavelength axis is vacuum. The
+CTYPE3 is not trusted: a cube can say AWAV while its wavelength axis is vacuum. The
 sky lines are the cube's own wavelength reference. Each line's centroid in the median STAT
 spectrum of the central spaxels is compared with its air and its vacuum wavelength, both
 moved to the frame the pipeline resampled to (``rvcorr``; MUSE default: barycentric, from

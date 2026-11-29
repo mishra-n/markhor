@@ -27,7 +27,7 @@ slit_calib.line_scale chooses how the lines use it (applied in calib_lines, ``li
   The ratio of lines in different windows is then that of their EWs x the model continuum's, free
   of the slit's relative calibration. Lines in windows on an undetected baseline take the global k.
 - ``global``: every line x k_s, so all line ratios are the slit spectrum's.
-The overlap test against MUSE (docs/slit_dwarfs_2026-10-12.md) found the global scale's Balmer
+A test on galaxies with both a slit and a cube spectrum found the global scale's Balmer
 decrements 0.2 dex above MUSE's: the slit reductions' relative calibration.
 
 k_s is written as an order-0 calibration (calib_samples.npz, markhor.sed.calib: calibrated flux =

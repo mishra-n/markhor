@@ -1,10 +1,10 @@
 """Emission-line catalogue, air/vacuum conversion, MUSE LSF, line selection and masks.
 
-Rest wavelengths are in VACUUM (the values the pre-markhor fitter used, spectrometry/
+Rest wavelengths are in VACUUM (the values of the reference line fitter, spectrometry/
 config.py LINE_DEFS). A line is placed on an observed spectrum with
 ``observed_wavelength``, which redshifts in vacuum and then converts to air when the
 spectrum is in air -- so no vacuum/air offset is left for the fitted dz to absorb, as long
-as the spectrum's medium is right (the CUBS cubes are vacuum despite CTYPE3 = AWAV; see
+as the spectrum's medium is right (a cube can be vacuum despite CTYPE3 = AWAV; see
 markhor.skymedium). Sky lines are air (``sky_in_medium``). ``vac_to_model`` /
 ``model_to_vac`` move between vacuum and bagpipes' (air) model frame.
 
@@ -139,7 +139,7 @@ def lsf_sigma(wave, lsf="muse_udf"):
     """LSF Gaussian sigma [A] at observed wavelength ``wave`` [A].
 
     muse_udf: FWHM = 5.866e-8 lam^2 - 9.187e-4 lam + 6.04 (Bacon et al. 2017), the
-    polynomial the pre-markhor fitter used (spectrometry/utils.py get_sigma).
+    polynomial of the reference line fitter.
     fwhm_poly:c0,c1[,c2...]: FWHM = sum_k c_k (lam/1000 - 7)^k, a slit spectrum's LSF measured
     on its sky lines (markhor.slitspec; a string, so it round-trips through chain.npz).
     """

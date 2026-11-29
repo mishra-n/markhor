@@ -1,4 +1,4 @@
-"""Command line: ``python -m markhor {run,status,stages,show,init} ...``."""
+"""Command line: ``markhor {run,status,stages,show,batch,demo} ...`` (or ``python -m markhor ...``)."""
 
 import argparse
 import importlib
@@ -14,13 +14,13 @@ PLUGINS = [
     ("batch", "markhor.batch", "many targets at once: batch run / batch status on target files or directories"),
     ("demo", "markhor.demo", "write a synthetic galaxy with known answers (data, target files, truth.json)"),
     ("field", "markhor.fieldbuild", "per-field configs built from the survey data (field build/show)"),
-    ("sample", "markhor.sample", "galaxy samples: list/status/init/run/table/validate/build-dwarfs"),
+    ("sample", "markhor.sample", "galaxy samples: list/status/init/run/table/validate"),
     ("fluxcal", "markhor.fluxcal", "MUSE flux calibration against point-source photometry (all MUSE fields)"),
 ]
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="markhor", description="MUSE dwarf-galaxy pipeline")
+    ap = argparse.ArgumentParser(prog="markhor", description="galaxy pipeline: photometry, emission lines, SED fit, SFR, metallicity")
     sub = ap.add_subparsers(dest="cmd")
 
     r = sub.add_parser("run", help="run stages (fresh ones are skipped)")
@@ -42,13 +42,13 @@ def main(argv=None):
     sh.add_argument("target")
 
     if optional.available("markhor.init"):
-        i = sub.add_parser("init", help="write a config skeleton for a new target from CUBS_allspec")
+        i = sub.add_parser("init", help="write a config skeleton for a new target from the survey catalogue")
         i.add_argument("--name", required=True)
         i.add_argument("--data-dir", required=True)
         grp = i.add_mutually_exclusive_group(required=True)
-        grp.add_argument("--id-muse", type=int, help="CUBS_allspec ID_MUSE (with --field)")
+        grp.add_argument("--id-muse", type=int, help="the catalogue's ID_MUSE (with --field)")
         grp.add_argument("--radec", nargs=2, type=float, metavar=("RA", "DEC"))
-        i.add_argument("--field", help="CUBS field name as in CUBS_allspec FIELD")
+        i.add_argument("--field", help="field name as in the catalogue's FIELD column")
         i.add_argument("--out", help="output path (default targets/<name>.yaml)")
 
     for name, module, help_text in PLUGINS:

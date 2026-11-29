@@ -1,4 +1,4 @@
-"""linefit products: chain.npz, ews.csv and linefit_summary.json (docs/products.md)."""
+"""linefit products: chain.npz, ews.csv and linefit_summary.json (docs/outputs.md)."""
 
 import csv
 import json

@@ -27,7 +27,7 @@ posterior sample, whose fluxes are calibrated already and were fitted on top of 
 continuum, so chain_index == calib_index, flux_raw = flux / calib, and nothing is added
 for stellar absorption (balmer_absorption 'joint').
 
-muse_calib.mode fixed (user 2026-11-03; linefit source only) replaces the bagpipes calibration with one
+muse_calib.mode fixed (linefit source only) replaces the bagpipes calibration with one
 constant factor, muse_calib.fixed, for every line and draw: the line ratios and S/N stay MUSE's own. It is
 for a target whose continuum cannot be calibrated, e.g. a quasar subtraction that removed more than the
 continuum, which gives bagpipes a negative calib. The factor's uncertainty belongs in sfr.extra_scatter_dex

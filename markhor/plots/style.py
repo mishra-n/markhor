@@ -1,6 +1,6 @@
 """House figure style: tick convention, print-size bookkeeping and the summary rcParams.
 
-Ported from the pre-markhor figures/style.py. Nothing here touches matplotlib state at
+Nothing here touches matplotlib state at
 import: callers opt in with ``apj_style()`` (an ``rc_context``) or ``interior_ticks``.
 
 * ``interior_ticks`` / ``interior_cbar_ticks``: inward ticks, mirrored on the top and

@@ -13,7 +13,7 @@ Port of the pre-markhor astrometry/run_astrometry.py and astrometry_lib.py:
 
 With ``region_mask`` (``astrometry.region: muse``) only sources inside the MUSE footprint
 grown by ``region_margin_arcsec`` enter: every target lies in the MUSE field, and the
-offsets of the wide images vary across them (2026-10-09: by up to 0.18" across the ACS
+offsets of the wide images vary across them (by up to 0.18" across an ACS
 field), so the offsets are measured where they are used.
 
 Before 2026-10-09 the statistic was the mean after clipping at 3 x std, the centroids could
@@ -36,7 +36,7 @@ from astropy.stats import sigma_clipped_stats
 from astropy.wcs import WCS
 from astropy.wcs.utils import proj_plane_pixel_scales
 
-from markhor.imaging import corrected_wcs  # noqa: F401  (docs/products.md names it here)
+from markhor.imaging import corrected_wcs  # noqa: F401  (also importable from here)
 
 # Detection-kernel FWHM in detect-band pixels (run_astrometry.py:68, HST_FWHM). Like
 # astrometry.detect_npix it is a property of the detection image's sampling.
@@ -80,7 +80,7 @@ def muse_whitelight(cube_path, valid=None, chunk=200):
     (astrometry_lib.py:57-84).
 
     ``valid`` is an optional boolean (ny, nx) spaxel map (``markhor.extract.valid_spaxels``);
-    spaxels outside it are NaN. Off the exposure footprint the CUBS cubes have finite DATA
+    spaxels outside it are NaN. Off the exposure footprint some cubes have finite DATA
     with STAT = 0, which the finite-value test alone keeps.
     """
     with fits.open(str(cube_path), memmap=True) as hdul:

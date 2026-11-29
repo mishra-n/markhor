@@ -155,7 +155,7 @@ def config_keys(name, cfg):
         keys += ["spectrum_source"] + SOURCE_KEYS.get(name, {}).get(src, [])
     if name in PHOTOMETRY_SOURCE_STAGES and photometry_source(cfg) != "images":
         keys += PHOTOMETRY_SOURCE_KEYS
-    # muse_calib changes only the targets that leave its default (user 2026-11-03)
+    # muse_calib changes only the targets that leave its default
     if name == "calib_lines" and str((cfg.get("muse_calib") or {}).get("mode") or "bagpipes") != "bagpipes":
         keys += ["muse_calib"]
     return keys

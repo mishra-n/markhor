@@ -26,15 +26,15 @@ Errors (``spectrum.errors``; FLUX = sum_gal DATA - n_gal mean_bg):
                 noise and non-Gaussian tails.
     propagated  sqrt(sum_gal STAT + n_gal^2 sigma_bg^2 / n_bg), the variance of the
                 difference of the galaxy sum and the scaled background mean.
-    legacy      sqrt(sum_gal STAT + n_gal sigma_bg^2), the pre-2026-10-02 formula, off by
+    legacy      sqrt(sum_gal STAT + n_gal sigma_bg^2), an older formula, off by
                 n_bg / n_gal in its background term.
 
 Spaxel validity (``valid_spaxels``, config ``muse.valid_spaxels``): off the exposure
-footprint the CUBS cubes carry finite, non-zero DATA (a near-constant residual) with
+footprint some cubes carry finite, non-zero DATA (a near-constant residual) with
 STAT = 0, so a finite-DATA test alone keeps them. The AO notch is DATA = NaN, STAT = 0 on
 every spaxel. ``valid_spaxels`` samples 16 planes, which cannot see a footprint edge that
 moves with wavelength: at a cube's edge a spaxel valid on most of them can lack data on
-hundreds of planes (the MUSEQuBES edge targets), where the galaxy sum turns NaN.
+hundreds of planes (targets on a cube's edge), where the galaxy sum turns NaN.
 ``aperture_coverage`` reads every plane of an aperture; the spectrum stage leaves such
 partly covered spaxels out under ``stat_edge``.
 """
@@ -76,7 +76,7 @@ def unit_scale(unit_str, target=FLAM):
     that a MUSE unit converts by exactly 1e-20, as the pre-markhor main.py parse did.
     """
     text = str(unit_str).strip()
-    squared = re.match(r"^\((.*)\)\s*\*\*\s*2$", text)     # MUSEQuBES STAT: '(10**(-20)*erg/...)**2'
+    squared = re.match(r"^\((.*)\)\s*\*\*\s*2$", text)     # a STAT unit written as '(10**(-20)*erg/...)**2'
     if squared:
         root = target ** 0.5 if u.Unit(target).is_equivalent(FLAM ** 2) else target
         return unit_scale(squared.group(1), root) ** 2
@@ -147,7 +147,7 @@ class CubeInfo(object):
         self.wcs = WCS(h).celestial
         self.wave = wave_axis(h)
         ctype = str(h.get("CTYPE3", "")).upper()
-        # what CTYPE3 claims; not trusted (the CUBS cubes say AWAV but are vacuum). The
+        # what CTYPE3 claims; not trusted (a cube can say AWAV and be vacuum). The
         # medium used is muse.wave_medium, measured from the sky lines (markhor.skymedium).
         self.header_medium = {"AWAV": "air", "WAVE": "vacuum"}.get(ctype[:4])
         # Optional model subtracted from DATA on read (read_block): markhor.qsosub.QsoModel
@@ -205,7 +205,7 @@ def valid_spaxels(cube, n_planes=16, min_frac=0.5, log=None, return_info=False):
 
     - A plane is skipped when its fraction of finite DATA is below ``min_frac`` of the
       best sampled plane's: the AO notch, NaN on every spaxel. (With footprints that fill
-      the grid, as in the CUBS cubes, that is an absolute finite fraction < ``min_frac``.)
+      the grid, that is an absolute finite fraction < ``min_frac``.)
     - A spaxel is valid when DATA is finite and STAT is finite and > 0 on at least
       ``min_frac`` of the planes used. Without a STAT extension: when DATA is finite.
     - If no sampled plane has finite data, no spaxel is valid.

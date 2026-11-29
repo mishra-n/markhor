@@ -9,7 +9,7 @@ Six panels, each drawn by its standalone function in markhor.plots:
     row 3, left        emission-line windows                 (lines_panel)
     row 3, right       star-forming main sequence            (sfms)
 
-Port of the pre-markhor figures/make_paper_figure.py, keeping its layout budget and
+The layout keeps a fixed inch budget and
 per-panel font ratios. Authored at SCALE x ApJ full width and meant to be included at
 \\textwidth; every size is in *final printed* points, wrapped in pt() to reach the canvas
 (see markhor.plots.style).

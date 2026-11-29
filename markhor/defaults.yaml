@@ -8,23 +8,22 @@
 # `markhor:<rel>` resolves against the markhor repository (e.g. `markhor:filters/...`).
 
 # Other YAML files merged under this one, in order (defaults < include[0] < ... < this file).
-# Paths: absolute, markhor:<rel>, or relative to the including file. Typically a field file
-# written by `markhor field build`: include: markhor:fields/<FIELD>.yaml
+# Paths: absolute, markhor:<rel>, or relative to the including file. Typically a file of settings
+# shared by the galaxies of one field: include: markhor:fields/<FIELD>.yaml
 include: []
 
 target:
   name: null              # required. Output directory name and bagpipes object ID.
-  field: null             # CUBS_allspec FIELD (e.g. J2135-5316). null: field of the nearest catalog source.
+  field: null             # the field's name (the survey catalogue's FIELD). null: field of the nearest catalog source.
   ra: null                # required, deg
   dec: null               # required, deg
   z: null                 # required. Systemic redshift used by every stage.
-  qso: null               # {ra: .., dec: ..}. null: RA_QSO/DEC_QSO of the field in CUBS_allspec.
+  qso: null               # {ra: .., dec: ..} of a quasar in the field. null: the survey catalogue's, or none.
 
 paths:
   data_dir: null          # required
 
-# FlatLambdaCDM(H0=70, Om0=0.3) matches bagpipes' internal cosmology. `Planck18` is accepted
-# for reproducing the pre-markhor [target] products, which used it for kpc <-> arcsec.
+# FlatLambdaCDM(H0=70, Om0=0.3) matches bagpipes' internal cosmology. `Planck18` is accepted too.
 cosmology: FlatLambdaCDM(H0=70, Om0=0.3)
 
 muse:
@@ -53,18 +52,16 @@ segmap:
   # reference frame) | reference (already in that frame).
   aperture_frame: muse
 
-# The galaxy's HST F814W segment(s) (markhor/hstseg.py), written by `markhor sample hst-segments
-# --apply` from the human-reviewed samples/<sample>_hst_segments.csv: the SExtractor map of
-# `markhor field hst-seg` and the segment numbers that together are the galaxy. Used by the
-# forward-modelled extraction (spectrum.method: fwdmodel).
+# The galaxy's HST F814W segment(s) (markhor.hstseg, not in every distribution): a reviewed
+# SExtractor map and the segment numbers that together are the galaxy. Used by the forward-modelled
+# photometry and extraction (photometry.method / spectrum.extraction: fwdmodel).
 hst_segmap:
   file: null
   seg_ids: []
   action: null            # accept | merge (as reviewed)
-  grow_arcsec: 0.0     # HST segments grown into free sky for the forward model. Go/no-go 3 (2026-10-11) chose
-                       # 0.8" for CUBS (figures/fwdphot/phase3_grow_summary.md); set with photometry.method at
-                       # Phase 5 (hst_segmap is in the photometry and spectrum config keys: setting it now
-                       # would rerun every target for nothing)
+  grow_arcsec: 0.0     # HST segments grown into free sky for the forward model (0.8" is a typical choice).
+                       # hst_segmap is among the photometry and spectrum config keys, so changing it
+                       # reruns both stages.
 
 # One entry per image. Keys:
 #   key            unique band id used everywhere (e.g. g, F814W_HST)
@@ -76,14 +73,14 @@ hst_segmap:
 #   mag_method     zeropoint | photflam | header_zp
 #   zp             AB zero point for mag_method: zeropoint
 #   space          true for space-based imaging (peg reference; excluded from `apply_to: ground`)
-#   reddening_key  CUBS_allspec column suffix, A_<key> (G, R, I, Z, H)
+#   reddening_key  the survey catalogue's extinction column suffix, A_<key> (G, R, I, Z, H)
 #   a_lambda       explicit Galactic A_lambda in mag; overrides the catalog value
 #   sed            include in the bagpipes fit
 #   drop           true: remove the band of this key defined by an included file (consumed by the loader)
 # Forward-model options of a ground band (photometry.method fwdmodel; markhor.imgfwd), off when absent:
 #   psf_stretch    off | psfsize: the band PSF stretched to the Legacy DR10 psfsize at the target
-#                  ((psfsize there / at the PSF's stars)^0.83; maps <legacy_dr10_root>/<field>/raw/, settings.yaml,
-#                  default <local path>); fwd_psf_stretch, fwd_psfsize_arcsec, fwd_psfsize_ref_arcsec
+#                  ((psfsize there / at the PSF's stars)^0.83; maps <legacy_dr10_root>/<field>/raw/, settings.yaml);
+#                  fwd_psf_stretch, fwd_psfsize_arcsec, fwd_psfsize_ref_arcsec
 #   psfsize_band   the DR10 band letter of its psfsize maps (default: the key)
 #   clip_pass      true: refit with > 5 sigma outliers outside the target masked, |change| added to the error (WFC3/IR)
 bands: []
@@ -101,7 +98,7 @@ phot_table:
   dereddened: false       # true: the table's fluxes are already corrected for Galactic extinction
 
 reddening:
-  source: catalog         # catalog: A_<reddening_key> of the field in CUBS_allspec | table: a_lambda only
+  source: catalog         # catalog: the band's a_lambda, else A_<reddening_key> of the survey catalogue | table: a_lambda only
 
 astrometry:
   # target: measure the offsets in this run. field: copy them from the field-level run
@@ -118,9 +115,9 @@ astrometry:
   exclude_qso_arcsec: 15.0
   min_separation_arcsec: 0.75
   # Centre-of-mass centroids in a box recentred `centroid_iterations` times. A single pass
-  # in a box smaller than the sources (the pre-markhor 11 native pixels, 0.33" on HST)
-  # stays near where the box was put and underestimates offsets ([target] F814W: 0.155" vs
-  # 0.35" from iterated 2" boxes and 2-D Gaussian fits alike).
+  # in a box smaller than the sources (11 native pixels, 0.33" on HST) stays near where the
+  # box was put and underestimates offsets (0.155" against 0.35" from iterated 2" boxes and
+  # 2-D Gaussian fits alike, in one test).
   centroid_box_arcsec: 2.0
   centroid_iterations: 5
   aperture_arcsec: 0.15   # radius of the S/N and saturation aperture
@@ -145,7 +142,7 @@ photometry:
   bkg_seed: 42            # subsample of background pixels when there are more than 200000
   emline_correction: true
   # photon: line/continuum = sum(EW lam T(lam)) / int T lam dlam (exact for a continuum flat in
-  # f_lambda). legacy: the pre-markhor sum(EW T) / (int T / max T), which is too small by a
+  # f_lambda). legacy: sum(EW T) / (int T / max T), which is too small by a
   # factor max T unless the curve is peak-normalised (0.44 for the ACS F814W throughput).
   emline_norm: photon
   peg:
@@ -165,7 +162,7 @@ photometry:
       templates: [starburst1, starburst2, irregular]
       tolerance_mag: 0.1
       on_fail: warn       # warn | error
-      compare_curves: {}  # free-form: band -> pyobs filter name, reported as a filter-curve systematic
+      compare_curves: {}  # free-form: band -> a comparison filter curve's name, reported as a filter-curve systematic
   # The quasar's PSF subtracted before the photometry of a target within max_sep_arcsec of it.
   # psf: the model of `markhor field ground-psf` (ground bands: stacked stars of the same image)
   # and `markhor field hst-psf` (F814W: stacked quasars of the other fields), fitted to the
@@ -200,9 +197,9 @@ photometry:
     per_target_psf: false
   # Copies of the target's segment on empty sky, measured as the target, for these bands ([all]
   # for every band): their robust scatter becomes the flux error (the sky scatter x sqrt(npix)
-  # misses correlated noise: 2.7x for the HST drizzles, 1.2-1.6x on the ground) and their median,
-  # the bias the background estimate leaves (+8% median in F814W), is subtracted. Near a quasar
-  # the rotated copies of qso_subtraction are used. scripts/phot_empty_apertures.py: the survey.
+  # misses correlated noise: 2.7x for HST drizzles, 1.2-1.6x on the ground, in one survey) and their
+  # median, the bias the background estimate leaves, is subtracted. Near a quasar the rotated copies
+  # of qso_subtraction are used.
   empty_apertures:
     bands: []
     n_copies: 60
@@ -229,11 +226,11 @@ spectrum:
   qso_subtraction:
     method: none          # none | nmf
     basis: nmf_tilt       # nmf: Q1, Q2 (Helton et al. 2021) | nmf_tilt: also Q1 x, Q2 x (q3dfit-style chromatic term)
-    max_sep_arcsec: 16.0  # the quasar halo still adds 30-70% of a dwarf's continuum at 10-12" (null tests)
+    max_sep_arcsec: 16.0  # a bright quasar's halo still adds 30-70% of a faint galaxy's continuum at 10-12"
     radius_arcsec: 20.0
     core_arcsec: 1.0
     line_mask_kms: 500.0  # the target's emission lines are left out of the fit (+- this + 3 sigma_LSF)
-    n_eigen: 4            # BOSS eigenspectra in the free fits (2 left blue starburst dwarfs' light to the quasar terms)
+    n_eigen: 4            # BOSS eigenspectra in the free fits (2 leave a blue starburst's light to the quasar terms)
     # In the target's aperture grown by protect_arcsec the quasar model is not fitted:
     #   interpolate: the whole quasar model (shape and amplitude) is the angle-weighted mean of the
     #                quasar-dominated spaxels at the same distance from the quasar -- no galaxy light
@@ -257,8 +254,8 @@ spectrum:
     # > 0: subtract only where the quasar's white light (the basis's image) is brighter in the ring
     # 5" inside the target's distance than in the ring 5" outside, at > detect_sigma over 8
     # azimuthal sectors. Off (0): beyond ~7" the halo is below that test's reach and still several
-    # times a faint dwarf's continuum; the validation (scripts/qsosub_validation.py) decides per
-    # target instead, and a target where the subtraction makes the null worse sets method: none.
+    # times a faint galaxy's continuum; decide per target with null tests instead, and set method:
+    # none for a target where the subtraction makes the null worse.
     detect_sigma: 0.0
   fwdmodel:
     radius_arcsec: 4.0    # half side of the fitted box around the target
@@ -282,7 +279,7 @@ spectrum:
   #               error with STAT rescaled by the background spaxels' scatter^2/STAT when fewer
   #               than noise_min_apertures copies fit within noise_box_arcsec
   #   propagated: sqrt(sum STAT + n_gal^2 sigma_bg^2 / n_bg)
-  #   legacy:     sqrt(sum STAT + n_gal sigma_bg^2) (before 2026-10-02)
+  #   legacy:     sqrt(sum STAT + n_gal sigma_bg^2) (an older formula, kept for comparison)
   errors: empirical
   noise_box_arcsec: 60.0     # the whole MUSE field
   noise_avoid_arcsec: 2.0
@@ -293,15 +290,14 @@ spectrum:
   # at the strong lines (the value is always recorded in the stage summary).
   bkg_fraction_warn: 0.25
 
-# Where the target's spectrum comes from: muse (the cube above; the default) | slit (an LDSS3, IMACS
-# or DESI 1-D spectrum: the `slit` block, markhor.slitspec) | none (photometry only: no emission
+# Where the target's spectrum comes from: muse (the cube above; the default) | slit (a 1-D
+# spectrum: the `slit` block, markhor.slitspec) | none (photometry only: no emission
 # lines; the spectrum, linefit, calib_lines, sfr and ism stages are n/a). spectrum_source, slit and
 # slit_calib are top-level sections that a MUSE target's stages never hash (registry.config_keys),
 # so adding them reran nothing.
 spectrum_source: muse
 
-# spectrum_source: slit -- the 1-D slit spectrum, read in place (markhor.slitspec). `markhor sample
-# init` writes this block from the slit sample's spectrum locator.
+# spectrum_source: slit -- the 1-D spectrum, read in place (markhor.slitspec).
 slit:
   file: null              # the spectrum file, or the zip archive that holds it (then `member`)
   member: null            # the file's path inside the zip archive (read in place, never extracted)
@@ -309,9 +305,9 @@ slit:
   format: null            # spec1d (redshift-tool table) | 1dspec (6-plane image) | cosmos (multi-slit) | desi
                           # | table (any 1-D spectrum: a FITS table or text file with wave, flux, err columns)
   object: null            # format cosmos: the slit's OBJnnn value (the catalogue ID)
-  instrument: null        # LDSS3 | IMACS_150l | IMACS_200l | DESI
+  instrument: null        # LDSS3 | IMACS_150l | IMACS_200l | DESI, or null with lsf_fwhm for any other
   mask: null              # the slit mask (provenance)
-  medium: vacuum          # wavelength medium of the reduction (the CUBS arc line lists are vacuum)
+  medium: vacuum          # wavelength medium of the spectrum: vacuum | air
   flux: relative          # relative (sensitivity-corrected, arbitrary scale) | absolute (erg/s/cm2/A)
   trusted_range: null     # [lo, hi] observed Angstrom; null: the instrument's (markhor.slitspec.INSTRUMENTS)
   heliocentric: auto      # auto: corrected when the header gives the date and site | none
@@ -322,8 +318,8 @@ slit:
 
 # spectrum_source: slit -- the flux scale of the slit lines (markhor.sed.slitcal, in sed_products): their
 # EWs (linefit's local baselines under the lines) x the photometry-only bagpipes model continuum, one scale
-# per posterior sample so the line ratios stay the spectrum's. The slit continuum is fitted nowhere (user,
-# 2026-10-12). Written to calib_samples.npz as an order-0 calibration.
+# per posterior sample so the line ratios stay the spectrum's. The slit continuum is fitted nowhere.
+# Written to calib_samples.npz as an order-0 calibration.
 slit_calib:
   min_snr: 3.0            # global scale below this S/N: the lines stay relative (sfr: no_flux_scale)
   line_scale: per_line    # per_line: a line on a detected window baseline = EW x the model continuum at
@@ -332,7 +328,7 @@ slit_calib:
                           # adds 0.08 dex of noise, about the global scale's calibration tilt at one line)
   seed: 7
 
-# spectrum_source: muse -- the flux scale calib_lines gives the MUSE lines (user 2026-11-03). bagpipes: the
+# spectrum_source: muse -- the flux scale calib_lines gives the cube's lines. bagpipes: the
 # spectrophotometric calibration posterior (sed_products/calib_samples.npz). fixed: one constant factor for
 # every line and draw, so the line ratios and S/N stay MUSE's own -- for a target whose continuum cannot be
 # calibrated (a quasar subtraction that removed more than the continuum leaves a negative calib). Put the
@@ -359,7 +355,7 @@ lines:
   dz_bound: 0.002
   mcmc:
     nwalkers: 60
-    nsteps: 3000          # the autocorrelation time is ~150 steps for [target]; 1000 kept only ~3.5 tau
+    nsteps: 3000          # the autocorrelation time is ~150 steps in a typical fit; 1000 kept only ~3.5 tau
     burnin: 1000
     thin: 1
     seed: 42
@@ -380,8 +376,8 @@ lines:
 #   drop_on_flag        true  false: never left out by bagpipes.drop_flagged_bands (qso_flag, fwd_flag)
 phot_correct:
   # Lines linefit did not measure (beyond the spectrum, dropped on sky/telluric/bad pixels, never in
-  # its list): off | predict (Case B / T8 dwarf ratios from the measured lines, Balmer-decrement dust;
-  # campaign test T8). A band whose predicted line flux exceeds predict_max_frac of its flux (or of
+  # its list): off | predict (Case B and typical low-mass-galaxy ratios from the measured lines,
+  # Balmer-decrement dust). A band whose predicted line flux exceeds predict_max_frac of its flux (or of
   # its error, below S/N 1) gets a line_drop reason and sed_fit leaves it out; otherwise the
   # prediction is subtracted, +- predict_err_frac of it. No spectrum: nothing predicted (logged).
   lines_outside_muse: "off"
@@ -391,7 +387,7 @@ phot_correct:
 bagpipes:
   # flux: fit the signed fnu_final_ujy (non-detections enter as flux +- error); identical to
   # mag for detected bands (to ~1e-14). mag: fit mag_final (fails on a band with flux <= 0).
-  # Field files written by `markhor field build` set flux.
+  # flux is the better choice for new targets.
   photometry: mag
   use_spectrum: true
   phot_err_floor: 0.0     # fractional systematic error added in quadrature to every band (e.g. 0.05)
@@ -493,8 +489,8 @@ environment:
   mass_match_arcsec: 1.0
   colorbar_dv_kms: 200.0
   logmstar_override: null # null: target mass from this run's bagpipes fit
-  z_ref: catalog          # velocity zero point: catalog (the target's CUBS_allspec REDSHIFT) | target (target.z)
-  rmag_columns: null      # r-band magnitude priority for L/L*; null: DES, Magellan, Legacy, MUSE
+  z_ref: catalog          # velocity zero point: catalog (the target's catalogue redshift) | target (target.z)
+  rmag_columns: null      # r-band magnitude priority for L/L*; null: the catalogue's default order
 
 figure:
   stamp_order: null       # null: the fitted bands (sed: true) by pivot wavelength

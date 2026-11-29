@@ -7,7 +7,7 @@
 * ``count_rate_to_fnu``: the signed flux density [uJy] of a count rate, on exactly the
   calibration ``ab_mag`` uses, so that a band with flux <= 0 (no magnitude) still has a
   flux +- error.
-* ``galactic_extinction``: A_lambda per band from CUBS_allspec or the config.
+* ``galactic_extinction``: A_lambda per band from the config or a survey catalogue.
 * ``emission_line_correction``: port of photometry/emission_line_correct_photometry.py.
 """
 
@@ -331,7 +331,7 @@ def halo_null_test(data, wcs, seg_data, seg_wcs, res, qso, local_bkg_arcsec, cli
     background around each copy): their scatter is the subtraction's uncertainty at the
     target's radius (residual halo and spike structure plus noise), their median its bias.
     The copies rotated by 90, 180 and 270 deg sit where the target sits relative to a 4-fold
-    PSF (HST and Magellan spiders): on a spike if it is on one. Their mean and rms
+    PSF (telescope spiders): on a spike if it is on one. Their mean and rms
     (``sym_mean``, ``sym_rms``) catch a spike residual the other copies miss.
     Copies off the image or more than ``max_overlap`` on other sources (the quasar's own
     segment aside) are skipped. Count rates; None when fewer than ``min_apertures`` remain.
@@ -395,7 +395,7 @@ def halo_null_test(data, wcs, seg_data, seg_wcs, res, qso, local_bkg_arcsec, cli
 
 # An EW-based line correction is replaced by the flux-based one when it is EW_CAP_FACTOR times
 # larger and larger by EW_CAP_MARGIN in line/continuum ratio: the EW then rests on a continuum
-# the line fit could not measure ([target]: [OII] at the MUSE blue edge, EW 3500 A).
+# the line fit could not measure (for example [OII] at the blue edge of the spectrum, EW 3500 A).
 EW_CAP_FACTOR = 5.0
 EW_CAP_MARGIN = 0.3
 C_AA = 2.99792458e18
@@ -426,7 +426,7 @@ def line_flux_ratio(filt, wave_obs, flux, fnu_ujy):
 def galactic_extinction(band, source, catalog_a=None):
     """(A_lambda, provenance) of a band.
 
-    ``source`` 'catalog': the band's ``a_lambda`` if given, else CUBS_allspec A_<reddening_key>
+    ``source`` 'catalog': the band's ``a_lambda`` if given, else the catalogue's A_<reddening_key>
     (``catalog_a`` maps the key to the value); 'table': ``a_lambda`` is required.
     """
     if band.a_lambda is not None:
@@ -435,10 +435,10 @@ def galactic_extinction(band, source, catalog_a=None):
         raise ValueError("band '{}': reddening.source 'table' needs a_lambda".format(band.key))
     key = band.reddening_key
     if key is None:
-        raise ValueError("band '{}': set reddening_key (CUBS_allspec A_<key>) or a_lambda".format(
+        raise ValueError("band '{}': give a_lambda (or reddening_key, with a survey catalogue)".format(
             band.key))
     if catalog_a is None or key not in catalog_a:
-        raise ValueError("band '{}': CUBS_allspec has no A_{} (have {})".format(
+        raise ValueError("band '{}': the catalogue has no A_{} (have {}); give the band's a_lambda".format(
             band.key, key, sorted(catalog_a or {})))
     return float(catalog_a[key]), "catalog A_{}".format(key)
 

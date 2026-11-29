@@ -15,7 +15,7 @@ emission-line correction, as the magnitude term ``cal_mag`` (flux x 10^(-0.4 cal
     zp_sys_mag          zero-point uncertainty [mag], added to the error in quadrature (as is the
                         CRNL's sys_frac)
 
-Predicted lines (``phot_correct.lines_outside_muse: predict``; campaign test T8, proposal D6).
+Predicted lines (``phot_correct.lines_outside_muse: predict``).
 phot_correct removes only the lines linefit measured (finite EW in linefit/ews.csv). Every other
 line of ``PRED_LINES`` -- beyond the spectrum's range, dropped by linefit (sky line, telluric, no
 valid pixels, excluded in config) or never in its list -- is predicted from the measured ones

@@ -106,7 +106,7 @@ def emission_lines(ctx, table, curves):
         from markhor.registry import spectrum_source
         if has_flux and spectrum_source(ctx.cfg) == "slit" and str(ctx.cfg.slit.get("flux", "relative")) == "relative":
             # the cap compares line fluxes with the photometry; a relative slit spectrum's would need its
-            # continuum for the scale, which is used nowhere (user, 2026-10-12): EW-based correction only
+            # continuum for the scale, which is used nowhere: EW-based correction only
             ctx.log.info("slit spectrum (relative flux): EW-based line correction without the flux-based cap")
             has_flux = False
         for i, band in enumerate(table["band"]):

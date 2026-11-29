@@ -2,8 +2,7 @@
 
 Every file a stage writes is declared here, so producers and consumers agree on names
 and nothing is ever written outside the target's run directory. Paths inside the
-read-only roots of settings.yaml (the CUBS_dwarfs data and reference products) are
-refused.
+read-only roots of settings.yaml (raw data and reference products) are refused.
 
 Kept importable under Python 3.7.
 """

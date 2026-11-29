@@ -14,7 +14,7 @@ Photometry below S/N 2 (a non-detection fitted as flux +- error, bagpipes.photom
 is drawn as a 2 sigma upper limit, a downward arrow from max(f, 0) + 2 sigma
 (``photometry_limits``). The S/N is sed_panel.npz's optional ``phot_snr``, else
 phot_y / phot_err. A band switched off for the target (error > SWITCHED_OFF_RATIO x |flux|,
-the campaign's x1e6 error) is not drawn and does not set the y range (``switched_off``).
+an error inflated by x1e6) is not drawn and does not set the y range (``switched_off``).
 """
 
 import math

@@ -26,7 +26,7 @@ Line profile (spec ``profile``):
                       integrated over each pixel (edges at the midpoints between wavelengths)
                       and divided by the pixel width. Conserves the line flux for any width
                       and sub-pixel position.
-    (absent)          the legacy profile of chains from before 2026-10-02: the intrinsic
+    (absent)          the legacy profile of older chains: the intrinsic
                       Gaussian sampled at pixel centres, then convolved numerically with the
                       LSF (convolve_per_window). Its flux depends on the line's position in
                       the pixel once sigma_int is below about half a pixel (sigma_v < 30-40

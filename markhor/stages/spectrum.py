@@ -44,8 +44,8 @@ from markhor.imaging import (corrected_wcs, load_offsets, reproject_segmap, targ
 # Largest fraction of the galaxy aperture that may be dropped as invalid spaxels.
 MAX_GAL_INVALID_FRAC = 0.10
 # stat_edge: a galaxy spaxel without data on more than this share of the wavelengths the
-# aperture covers is left out at every wavelength. The MUSEQuBES edge spaxels miss 1.3-52%;
-# sporadic holes inside the footprint miss < 0.3% (2026-10-13).
+# aperture covers is left out at every wavelength. In one survey, spaxels on a cube's edge miss
+# 1.3-52% and sporadic holes inside the footprint < 0.3%.
 MAX_PARTIAL_FRAC = 0.005
 # NaN guard: the stage fails when more than this share of the wavelengths the aperture covers
 # is NaN in FLUX or ERR, and warns on a NaN run of NAN_RUN_WARN pixels or more.

@@ -1,7 +1,8 @@
-"""The spectrum stage for ``spectrum_source: slit``: a 1-D LDSS3 or IMACS slit spectrum, read in place.
+"""The spectrum stage for ``spectrum_source: slit``: a 1-D spectrum, read in place.
 
-The CUBS slit spectra (Sean Johnson's reductions, <local path>) come in three formats, all on a
-linear grid in vacuum Angstrom (the reductions' arc line lists are vacuum), not heliocentric:
+``slit.format: table`` reads any 1-D spectrum from a FITS table or a text file (read_table). Three
+more formats are those of one set of Magellan LDSS3 / IMACS reductions, all on a linear grid in
+vacuum Angstrom (the reductions' arc line lists are vacuum), not heliocentric:
 
   spec1d   the redshift tool's table, ``<mask>_spec1D/<mask>_<ROW>_<ID>.fits`` (HDU 1): wave, flux,
            error, mask (1 = good, the tool's trusted pixels), model (its best redshift template),

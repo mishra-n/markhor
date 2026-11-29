@@ -113,7 +113,6 @@ def band_filters(cfg, keys=None):
 def ab_mag_to_flambda(mag, mag_err, pivot):
     """AB mag (+ error) -> f_lambda (+ error) at the pivot wavelength [erg/s/cm2/A].
 
-    Same conversion as the pre-markhor bagpipes driver (mags_to_flambda_ab).
     """
     mag = np.asarray(mag, dtype=float)
     mag_err = np.asarray(mag_err, dtype=float)

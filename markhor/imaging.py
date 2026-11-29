@@ -30,7 +30,7 @@ def load_image(path, hdu=None):
 def corrected_wcs(wcs, dra_arcsec, ddec_arcsec):
     """Copy of ``wcs`` with CRVAL shifted to remove a (dRA cos dec, dDec) offset in arcsec.
 
-    Same operation as the pre-markhor photometry/astrometry_offset_helper.get_corrected_wcs:
+    The operation of the reference helper get_corrected_wcs:
     the measured offset (band minus reference) is subtracted from CRVAL.
     """
     if not dra_arcsec and not ddec_arcsec:
@@ -41,7 +41,7 @@ def corrected_wcs(wcs, dra_arcsec, ddec_arcsec):
     crval[0] -= dra_arcsec / 3600.0 / np.cos(dec_rad)
     crval[1] -= ddec_arcsec / 3600.0
     # Assigning the attribute (not editing crval in place) and calling set() makes wcslib
-    # recompute its cached celestial transform. An in-place edit, as in the pre-markhor
+    # recompute its cached celestial transform. An in-place edit, as in the reference
     # helper, is silently ignored by all_pix2world; it only took effect there because
     # Cutout2D later reassigns crpix, which triggers the recompute.
     out.wcs.crval = crval
@@ -63,7 +63,7 @@ def reproject_segmap(seg_data, seg_wcs, target_wcs, shape):
     """Nearest-pixel reprojection of an integer segmentation map onto a target grid.
 
     Pixels that fall outside the segmentation map get 0. Same algorithm as the
-    pre-markhor reproject_seg_to_image / contamination.py seg-on-MUSE lookup.
+    reference reproject_seg_to_image / seg-on-cube lookup.
     """
     ny, nx = shape
     yy, xx = np.mgrid[0:ny, 0:nx]

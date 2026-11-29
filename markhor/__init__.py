@@ -1,8 +1,7 @@
-"""markhor: end-to-end pipeline for MUSE dwarf galaxies.
+"""markhor: one galaxy from data to physical properties.
 
-SExtractor-segment photometry -> MUSE extraction -> emission-line fit -> bagpipes ->
-calibrated lines -> SFR -> summary figure, driven by one YAML file per target.
-See README.md.
+Photometry -> spectrum -> emission-line fit -> bagpipes SED fit -> calibrated lines -> star-formation
+rate -> gas-phase metallicity -> summary figure, driven by one YAML file per target. See README.md.
 """
 
 __version__ = "0.1.0"

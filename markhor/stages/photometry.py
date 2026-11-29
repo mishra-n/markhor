@@ -6,7 +6,7 @@ and its neighbours through each band's PSF kernel, F814W the grown HST segment (
 the segment photometry is kept alongside (seg_fnu_ujy). A band the forward model cannot measure
 keeps its segment photometry, with fwd_flag set.
 
-Writes phot_raw.csv (docs/products.md), phot_diagnostic.pdf (each band's cutout with the segment
+Writes phot_raw.csv (docs/outputs.md), phot_diagnostic.pdf (each band's cutout with the segment
 that was summed and the background pixels) and, for the forward model, phot_fwdmodel.pdf (data,
 model and residual per band; the SED).
 
