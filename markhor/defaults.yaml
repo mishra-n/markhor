@@ -80,6 +80,12 @@ hst_segmap:
 #   a_lambda       explicit Galactic A_lambda in mag; overrides the catalog value
 #   sed            include in the bagpipes fit
 #   drop           true: remove the band of this key defined by an included file (consumed by the loader)
+# Forward-model options of a ground band (photometry.method fwdmodel; markhor.imgfwd), off when absent:
+#   psf_stretch    off | psfsize: the band PSF stretched to the Legacy DR10 psfsize at the target
+#                  ((psfsize there / at the PSF's stars)^0.83; maps <legacy_dr10_root>/<field>/raw/, settings.yaml,
+#                  default <local path>); fwd_psf_stretch, fwd_psfsize_arcsec, fwd_psfsize_ref_arcsec
+#   psfsize_band   the DR10 band letter of its psfsize maps (default: the key)
+#   clip_pass      true: refit with > 5 sigma outliers outside the target masked, |change| added to the error (WFC3/IR)
 bands: []
 
 reddening:
@@ -177,6 +183,9 @@ photometry:
     min_copies: 20        # below: the noise factor from chi2/dof (fwd_note)
     max_chi2n: 2.5        # fwd_flag above this
     also_segment: true    # keep the segment photometry as seg_fnu_ujy
+    # true: a ground band's PSF and kernels from the field's band_psf/per_target/<band>/<target>.npz where
+    # it exists (the HSC picker coadd PSF at the target), else band_psf/<band>.npz; fwd_note says which
+    per_target_psf: false
   # Copies of the target's segment on empty sky, measured as the target, for these bands ([all]
   # for every band): their robust scatter becomes the flux error (the sky scatter x sqrt(npix)
   # misses correlated noise: 2.7x for the HST drizzles, 1.2-1.6x on the ground) and their median,
@@ -310,6 +319,18 @@ slit_calib:
                           # adds 0.08 dex of noise, about the global scale's calibration tilt at one line)
   seed: 7
 
+# spectrum_source: muse -- the flux scale calib_lines gives the MUSE lines (user 2026-11-03). bagpipes: the
+# spectrophotometric calibration posterior (sed_products/calib_samples.npz). fixed: one constant factor for
+# every line and draw, so the line ratios and S/N stay MUSE's own -- for a target whose continuum cannot be
+# calibrated (a quasar subtraction that removed more than the continuum leaves a negative calib). Put the
+# factor's uncertainty in sfr.extra_scatter_dex: drawn per draw it would cap every line's S/N (and the Balmer
+# decrement's) at about 1 / its spread, though it cancels in the line ratios. The draws' calib_index still
+# pairs them with bagpipes samples (sfr A_V and M*, stellar absorption). Hashed by calib_lines only when not
+# bagpipes (registry.config_keys), so adding it reran nothing.
+muse_calib:
+  mode: bagpipes          # bagpipes | fixed
+  fixed: null             # mode fixed: the factor (> 0)
+
 lines:
   fit: auto               # auto | [line names]
   exclude: []             # removed from the auto list
@@ -329,6 +350,30 @@ lines:
     burnin: 1000
     thin: 1
     seed: 42
+
+# phot_correct (markhor/phot_correct.py). Per-band calibration keys, set in a `bands` entry; every
+# one is a no-op at its default, and phot_bagpipes.csv gets their cal_* columns only when a band
+# sets one. They act on the dereddened flux before the line correction (mag_ab_cal, fnu_cal_ujy):
+#   flux_scale_mag      0.0   additive mag term, flux x 10^(-0.4 m) (Legacy catalogue scale, IMACS local ZP)
+#   zp_sys_mag          0.0   ZP uncertainty [mag], 0.4 ln10 x it of the flux added to the error in quadrature
+#   aperture_ee_arcsec  null  the ZP is an aperture convention of this radius (HSC: 2.016): flux x EE(r)
+#                             of the band PSF the photometry used (per-target when fwd_note says so)
+#   crnl                null  WFC3/IR count-rate non-linearity {log_cr_std, beta: 0.0075, ref_band: null,
+#                             colour: 0.0, zp: null, sys_frac: 0.005}: flux x (1 + beta log10(CR_std/CR)),
+#                             CR from ref_band's mag_ab - colour (null: the band's own) and zp (null: the
+#                             band's), sys_frac of the flux added to the error
+# and bagpipes' handling of the band (sed_fit):
+#   err_floor           null  this band's bagpipes.phot_err_floor (null: the global one)
+#   drop_on_flag        true  false: never left out by bagpipes.drop_flagged_bands (qso_flag, fwd_flag)
+phot_correct:
+  # Lines linefit did not measure (beyond the spectrum, dropped on sky/telluric/bad pixels, never in
+  # its list): off | predict (Case B / T8 dwarf ratios from the measured lines, Balmer-decrement dust;
+  # campaign test T8). A band whose predicted line flux exceeds predict_max_frac of its flux (or of
+  # its error, below S/N 1) gets a line_drop reason and sed_fit leaves it out; otherwise the
+  # prediction is subtracted, +- predict_err_frac of it. No spectrum: nothing predicted (logged).
+  lines_outside_muse: "off"
+  predict_max_frac: 0.5
+  predict_err_frac: 0.5
 
 bagpipes:
   # flux: fit the signed fnu_final_ujy (non-detections enter as flux +- error); identical to
@@ -439,7 +484,7 @@ environment:
   rmag_columns: null      # r-band magnitude priority for L/L*; null: DES, Magellan, Legacy, MUSE
 
 figure:
-  stamp_order: null       # null: order of `bands`
+  stamp_order: null       # null: the fitted bands (sed: true) by pivot wavelength
   stamp_reference: null   # null: astrometry.reference
   stamp_size_kpc: 50.0
   circle_radius_kpc: 8.0
@@ -453,5 +498,5 @@ figure:
   line_panel_half_width: 10.0
   line_band_samples: 200  # posterior draws behind the line-panel model band
   seed: 0                 # fixes that subsample
-  sed_xlim: [3800.0, 20000.0]
+  sed_xlim: null          # [lo, hi] A; null: [3800, 20000] widened to every fitted band's filter curve
   sfms_logm_range: [7.0, 9.5]

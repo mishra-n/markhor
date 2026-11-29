@@ -34,19 +34,19 @@ STAGES = OrderedDict((s.name, s) for s in [
            "photometry.method", "photometry.fwdmodel", "hst_segmap"],
           "SExtractor-segment or forward-modelled (HST templates) photometry in every band, dereddened",
           ["imaging.py", "filters.py", "catalog.py", "groundpsf.py", "hstpsf.py", "imgfwd.py", "bandpsf.py",
-           "fsf.py"]),
+           "fsf.py", "fsf_point.py"]),
     Stage("spectrum", "fitting", ["astrometry"],
           ["target", "paths", "muse", "segmap", "spectrum", "cosmology", "hst_segmap"],
           "segment-summed MUSE spectrum, annulus contamination subtracted (or the HST forward model, or a slit spectrum)",
-          ["extract.py", "imaging.py", "fwdmodel.py", "fsf.py", "qsosub.py", "slitspec.py"]),
+          ["extract.py", "imaging.py", "fwdmodel.py", "fsf.py", "fsf_point.py", "qsosub.py", "slitspec.py"]),
     Stage("linefit", "fitting", ["spectrum"],
           ["target.z", "muse", "lines"],
           "emission-line MCMC fit, EWs", ["lines.py"]),
     Stage("phot_correct", "fitting", ["photometry", "linefit"],
           ["target.z", "bands", "photometry.emline_correction", "photometry.emline_norm",
-           "photometry.peg"],
-          "emission-line correction, template peg check, F814W peg",
-          ["photometry.py", "peg_check.py", "filters.py"]),
+           "photometry.peg", "phot_correct"],
+          "calibration terms, emission-line correction (+ predicted lines), template peg check, F814W peg",
+          ["photometry.py", "peg_check.py", "filters.py", "sfr.py", "lines.py"]),
     Stage("sed_fit", "bagpipes", ["phot_correct", "spectrum", "linefit"],
           ["target", "bands", "muse", "lines.sky_lines", "lines.edge_margin",
            "lines.sigma_v_bounds", "lines.dz_bound", "bagpipes.lines_in_sed",
@@ -121,6 +121,9 @@ def config_keys(name, cfg):
     src = spectrum_source(cfg)
     if src != "muse":
         keys += ["spectrum_source"] + SOURCE_KEYS.get(name, {}).get(src, [])
+    # muse_calib changes only the targets that leave its default (user 2026-11-03)
+    if name == "calib_lines" and str((cfg.get("muse_calib") or {}).get("mode") or "bagpipes") != "bagpipes":
+        keys += ["muse_calib"]
     return keys
 
 
@@ -185,6 +188,31 @@ def qso_model_path(field, settings, band):
     return root / "ground_psf" / "{}_qso.npz".format(band.key), None
 
 
+def band_psf_inputs(cfg, settings):
+    """The band-PSF files the forward model reads for this target (markhor.imgfwd.measure_band): each
+    ground band's band_psf/<band>.npz; its band_psf/per_target/<band>/<target>.npz where one exists
+    and photometry.fwdmodel.per_target_psf is on; for a band with psf_stretch: psfsize, the field's
+    hst.npz (the stretched kernels) and the band's DR10 psfsize maps."""
+    from markhor import bandpsf, imgfwd
+    field, target = cfg.target.field, cfg.target.name
+    per_target = bool(cfg.photometry.fwdmodel.get("per_target_psf", False))
+    out, stretch = [], False
+    for b in cfg.bands_list:
+        if b.space:
+            continue
+        out.append(str(bandpsf.band_path(field, settings, b.key)))
+        if per_target:
+            p = bandpsf.per_target_path(field, settings, b.key, target)
+            if p.is_file():
+                out.append(str(p))
+        if imgfwd.psf_stretch_mode(b) != "off":
+            stretch = True
+            out += imgfwd.psfsize_files(field, settings, b)
+    if stretch:
+        out.append(str(bandpsf.hst_path(field, settings)))
+    return out
+
+
 def external_inputs(name, cfg, settings):
     """Files outside the run directory that a stage reads (for freshness checks)."""
     bands = cfg.bands_list
@@ -210,7 +238,7 @@ def external_inputs(name, cfg, settings):
             import os
             root = os.path.join(str(settings.output_root), field_run_name(cfg.target.field))
             out += [cfg.hst_segmap.file, os.path.join(root, "hst_psf", "qso_sub.fits")]
-            out += [os.path.join(root, "band_psf", "{}.npz".format(b.key)) for b in bands if not b.space]
+            out += band_psf_inputs(cfg, settings)
             out = [p for p in out if p and (not str(p).startswith(root) or os.path.isfile(p))]
     elif name == "spectrum" and spectrum_source(cfg) == "slit":
         aux = cfg.slit.get("aux_file")

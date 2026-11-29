@@ -94,6 +94,7 @@ def run(ctx):
         "stamps": [s.key for s in stamps],
         "stamp_reference": stamp_ref,
         "sed_bands": sed_bands,
+        "sed_xlim": [float(v) for v in summary.sed_xlim(data)],
         "band_order_mismatch": float(mismatch),
         "line_panels": names,
         "line_medium": medium,

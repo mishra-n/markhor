@@ -27,6 +27,13 @@ posterior sample, whose fluxes are calibrated already and were fitted on top of 
 continuum, so chain_index == calib_index, flux_raw = flux / calib, and nothing is added
 for stellar absorption (balmer_absorption 'joint').
 
+muse_calib.mode fixed (user 2026-11-03; linefit source only) replaces the bagpipes calibration with one
+constant factor, muse_calib.fixed, for every line and draw: the line ratios and S/N stay MUSE's own. It is
+for a target whose continuum cannot be calibrated, e.g. a quasar subtraction that removed more than the
+continuum, which gives bagpipes a negative calib. The factor's uncertainty belongs in sfr.extra_scatter_dex
+(drawn per draw it would cap every line's S/N at about 1 / its spread). calib_index is still drawn from the
+bagpipes posterior (the sfr stage's A_V and M* pairing, the stellar absorption rows).
+
 line_posteriors.npz holds the products.md keys ``lines``, ``flux`` (n, n_line) calibrated
 erg/s/cm2 (absorption-corrected) and ``loglum`` (n, n_line) log10 erg/s (nan where the flux
 is not positive), plus:
@@ -45,6 +52,7 @@ is not positive), plus:
     cosmology     str
     line_scale, line_scale_mode  (slit spectra only) slit_calib.line_scale as applied, and per line
                   "ew" (EW x the model continuum at the line) or "global" (markhor.sed.slitcal)
+    calib_mode, fixed_calib  (muse_calib.mode fixed only) "fixed" and the factor
 """
 
 import json
@@ -296,14 +304,23 @@ def run_linefit(ctx):
     # wave_obs in the fitted spectrum's medium: the chain's (a slit spectrum is vacuum), else the cube's
     medium = str(chain["medium"]) if "medium" in chain else cfg.muse.wave_medium
     wave_obs = np.array([observed_wavelength(n, z, medium) for n in lines])
-    # A constant calibration (order 0, e.g. a fit without one) has no meaningful domain.
+    mc = cfg.get("muse_calib") or {}
+    fixed = str(mc.get("mode") or "bagpipes") == "fixed"
+    # A constant calibration (order 0, e.g. a fit without one) has no meaningful domain; nor has a fixed one.
     outside = [n for n, w in zip(lines, wave_vac)
-               if coefs.shape[1] > 1 and not domain[0] <= w <= domain[1]]
+               if coefs.shape[1] > 1 and not fixed and not domain[0] <= w <= domain[1]]
     if outside:
         ctx.log.warning("calib is extrapolated outside its domain %.1f-%.1f A for %s",
                         domain[0], domain[1], ", ".join(outside))
 
     draws = calibrate(line_flux, coefs, domain_fit, wave_vac, n_draws=n_draws, seed=seed, frame=frame)
+    if fixed:                       # calib_index stays the bagpipes draw: only the factor is replaced
+        factor = float(mc["fixed"])
+        ctx.log.warning("muse_calib.mode fixed: bagpipes calib (median %s) replaced by %.3f for every line",
+                        ", ".join("{} {:.3g}".format(n, c) for n, c in
+                                  zip(lines, np.median(draws["calib"], axis=0))), factor)
+        draws["calib"] = np.full_like(draws["calib"], factor)
+        draws["flux"] = draws["flux_raw"] * draws["calib"]
     slit_scale = slit_line_scale(ctx, chain, lines, draws)
     draws["flux_uncorrected"] = draws["flux"]
     method = str(cfg.calib_lines.get("balmer_absorption") or "none")
@@ -330,12 +347,16 @@ def run_linefit(ctx):
     if slit_scale is not None:
         extra = {"line_scale": np.array(slit_scale["line_scale"]),
                  "line_scale_mode": np.array([slit_scale["lines"][n]["scale"] for n in lines])}
+    if fixed:
+        extra.update(calib_mode=np.array("fixed"), fixed_calib=np.array(factor))
     table = _write(ctx, lines, draws, wave_obs, wave_vac, tied_to, outside, ew_abs, method,
                    line_flux.shape[0], coefs.shape[0], seed, domain, extra=extra)
     rec = _record(ctx, table, method, ew_abs, n_draws, seed, line_flux.shape[0], coefs, domain,
                   outside)
     if slit_scale is not None:
         rec["slit_line_scale"] = slit_scale
+    if fixed:
+        rec.update(calib_mode="fixed", fixed_calib=factor)
     return rec
 
 

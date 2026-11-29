@@ -161,6 +161,34 @@ def flagged_bands(photometry_csv):
     return out
 
 
+def line_dropped_bands(photometry_csv):
+    """{band: reason} of the bands phot_correct dropped for predicted emission lines (the
+    line_drop column of phot_bagpipes.csv; phot_correct.lines_outside_muse: predict): left out
+    of the fit whatever bagpipes.drop_flagged_bands says."""
+    from pathlib import Path
+    if photometry_csv is None or not Path(str(photometry_csv)).is_file():
+        return {}
+    with open(str(photometry_csv)) as fh:
+        rows = list(csv.DictReader(fh))
+    out = OrderedDict()
+    for r in rows:
+        why = (r.get("line_drop") or "").strip()
+        if why not in ("", "nan"):
+            out[r["band"].strip()] = "lines: " + why
+    return out
+
+
+def band_err_floors(cfg, bands, floor):
+    """{band: err_floor} of the bands whose own err_floor differs from bagpipes.phot_err_floor
+    ``floor``; empty when none sets one (fit_settings.json then has no phot_err_floor_bands)."""
+    out = OrderedDict()
+    for b in bands:
+        v = cfg.band(b).get("err_floor")
+        if v is not None and float(v) != floor:
+            out[b] = float(v)
+    return out
+
+
 def settings_from_config(cfg, photometry_csv, spectrum_fits=None, linefit_summary=None):
     """Everything that defines the fitted data (the fit_settings.json inputs block).
 
@@ -172,6 +200,11 @@ def settings_from_config(cfg, photometry_csv, spectrum_fits=None, linefit_summar
     cube_medium = cfg.muse.wave_medium
     bands = cfg.sed_band_keys
     dropped = flagged_bands(photometry_csv) if bp.get("drop_flagged_bands") else {}
+    # a band with drop_on_flag: false (e.g. WFC3, whose fwd_flag is a chi2 one) stays in
+    dropped = OrderedDict((b, why) for b, why in dropped.items()
+                          if b not in cfg.band_keys or cfg.band(b).get("drop_on_flag", True) is not False)
+    for b, why in line_dropped_bands(photometry_csv).items():
+        dropped[b] = "; ".join([dropped[b], why]) if b in dropped else why
     bands = [b for b in bands if b not in dropped]
     mode = photometry_mode(bp.get("photometry"))
     s = OrderedDict()
@@ -186,6 +219,9 @@ def settings_from_config(cfg, photometry_csv, spectrum_fits=None, linefit_summar
     s["photometry_mode"] = mode
     s["photometry_columns"] = list(PHOTOMETRY_COLUMNS[mode])
     s["phot_err_floor"] = float(bp.get("phot_err_floor") or 0.0)
+    floors = band_err_floors(cfg, bands, s["phot_err_floor"])
+    if floors:
+        s["phot_err_floor_bands"] = floors
     s["spectrum_fits"] = None if spectrum_fits is None else str(spectrum_fits)
     s["spectrum_medium"] = None
     if spectrum_fits is not None:
@@ -393,9 +429,13 @@ def load_photometry(settings):
         flam, flam_err = filters.ab_mag_to_flambda(value, err, pivots)
     # Systematic floor (calibration, aperture and instrument-to-instrument terms the
     # formal errors leave out), a fraction of |flux| added in quadrature. Settings written
-    # before the key existed have no floor.
+    # before the key existed have no floor; phot_err_floor_bands (a band's err_floor) replaces
+    # it for those bands.
     floor = float(settings.get("phot_err_floor") or 0.0)
-    if floor > 0:
+    per_band = settings.get("phot_err_floor_bands") or {}
+    if per_band:
+        floor = np.array([float(per_band.get(b, floor)) for b in settings["bands"]])
+    if np.any(floor > 0):
         flam_err = np.sqrt(flam_err ** 2 + (floor * np.abs(flam)) ** 2)
     phot = np.column_stack([flam, flam_err])
     validate_photometry(phot, settings["filter_curves"], allow_nonpositive=(mode == "flux"),

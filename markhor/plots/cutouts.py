@@ -9,7 +9,9 @@ overlay). Differences from the pre-markhor code:
   corrected_wcs, the same CRVAL shift as get_corrected_wcs) and is also applied to the
   reference band, which is a no-op when the reference is the astrometric reference;
 * the physical scale bar length is ``figure.scalebar_kpc`` (was a literal 20 kpc);
-* a band that does not cover the target gets an empty, titled stamp instead of an error.
+* a band that does not cover the target gets an empty, titled stamp instead of an error;
+* the stamp titles are short, filter then instrument ('$g$ HSC', 'F814W';
+  markhor.plots.style.short_title), so ten of them fit.
 """
 
 import numpy as np
@@ -24,16 +26,19 @@ from mpl_toolkits.axes_grid1.anchored_artists import AnchoredSizeBar
 
 from markhor.cosmo import arcsec_per_kpc
 from markhor.imaging import corrected_wcs, load_image
+from markhor.plots.style import short_title
 
 
 class Stamp(object):
-    """One band's image, ready to draw: data plus its astrometry-corrected WCS."""
+    """One band's image, ready to draw: data plus its astrometry-corrected WCS; ``title``
+    (default: the label) heads the stamp."""
 
-    def __init__(self, key, label, data, wcs):
+    def __init__(self, key, label, data, wcs, title=None):
         self.key = key
         self.label = label
         self.data = data
         self.wcs = wcs
+        self.title = title if title is not None else label
 
     def __repr__(self):
         return "Stamp({}, shape={})".format(self.key, np.shape(self.data))
@@ -57,7 +62,8 @@ def load_stamps(cfg, offsets=None, keys=None):
         band = cfg.band(key)
         data, _, wcs = load_image(band.image, band.hdu)
         dra, ddec = _offset(offsets, key)
-        out.append(Stamp(key, band.label, data, corrected_wcs(wcs, dra, ddec)))
+        out.append(Stamp(key, band.label, data, corrected_wcs(wcs, dra, ddec),
+                         title=short_title(band.label, key)))
     return out
 
 
@@ -130,7 +136,7 @@ def draw_multiband_cutouts(fig, cells, stamps, center, z, cosmo, ref_wcs, *,
         ax.set_xlim(cx - half, cx + half)
         ax.set_ylim(cy - half, cy + half)
 
-        ax.set_title(stamp.label, fontsize=title_fs, pad=title_pad)
+        ax.set_title(stamp.title, fontsize=title_fs, pad=title_pad)
         _hide_axes_decorations(ax)
 
         if idx == n:

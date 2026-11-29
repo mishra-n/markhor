@@ -95,6 +95,32 @@ def spectres_stellar(mg, wave):
     return spectres.spectres(wave, mg.wavelengths * zp1, mg.spectrum_full, fill=0)
 
 
+SWITCHED_OFF_RATIO = 100.0   # error > this x |flux|: a band switched off for the target (as plots.sed)
+LABEL_DEX = 0.06             # photometry labels closer than this (log10 wavelength) are staggered
+LABEL_LEVELS = (6, 15, 24)   # their heights above the point [pt]
+
+
+def fit_labels(settings):
+    """Short band names for the photometry ('$g$ HSC', 'F814W'; markhor.plots.style.short_title)."""
+    from markhor.plots.style import short_title
+    labels = settings.get("band_labels") or [None] * len(settings["bands"])
+    return [short_title(lab, b) if lab else b for lab, b in zip(labels, settings["bands"])]
+
+
+def label_offsets(waves, dex=LABEL_DEX, levels=LABEL_LEVELS):
+    """A height (points) per label: the lowest level not taken by a label within ``dex``
+    of it, bluest first."""
+    lw = np.log10(np.asarray(waves, dtype=float))
+    out = [levels[0]] * len(lw)
+    placed = []
+    for i in np.argsort(lw, kind="stable"):
+        taken = set(lev for x, lev in placed if abs(lw[i] - x) < dex)
+        lev = next((v for v in levels if v not in taken), levels[len(placed) % len(levels)])
+        out[i] = lev
+        placed.append((lw[i], lev))
+    return out
+
+
 def plot_fit(fit, settings, path):
     """Diagnostics: data vs the max-likelihood model, the calibration, 1-D marginals."""
     import matplotlib.pyplot as plt
@@ -119,13 +145,17 @@ def plot_fit(fit, settings, path):
         phot = galaxy.photometry
         sel = (obs > 0.8 * phot[:, 0].min()) & (obs < 1.2 * phot[:, 0].max())
         ax.plot(obs[sel], mg.spectrum_full[sel], color="0.6", lw=0.8, label="max-likelihood model")
-        ax.errorbar(phot[:, 0], phot[:, 1], yerr=phot[:, 2], fmt="o", color="k", ms=4,
+        # bands switched off for this target (error x 1e6) are drawn hollow and do not set the y range
+        on = ~(phot[:, 2] > SWITCHED_OFF_RATIO * np.abs(phot[:, 1]))
+        ax.errorbar(phot[on, 0], phot[on, 1], yerr=phot[on, 2], fmt="o", color="k", ms=4,
                     label="photometry")
+        if (~on).any():
+            ax.plot(phot[~on, 0], phot[~on, 1], "o", mfc="none", mec="0.5", ms=4, label="switched off")
         ax.plot(phot[:, 0], mg.photometry, "s", mfc="none", mec="C3", ms=7, label="model photometry")
-        for x, y, b in zip(phot[:, 0], phot[:, 1], settings["bands"]):
-            ax.annotate(b, (x, y), textcoords="offset points", xytext=(4, 6), fontsize=7)
+        for x, y, b, dy in zip(phot[:, 0], phot[:, 1], fit_labels(settings), label_offsets(phot[:, 0])):
+            ax.annotate(b, (x, y), textcoords="offset points", xytext=(3, dy), fontsize=7)
         ax.set_xscale("log")
-        ax.set_ylim(0, 1.5 * np.max(phot[:, 1] + phot[:, 2]))
+        ax.set_ylim(0, 1.5 * np.max(phot[on, 1] + phot[on, 2] if on.any() else phot[:, 1]))
         ax.set_xlabel("observed wavelength [A]")
         ax.set_ylabel("f_lambda [erg/s/cm2/A]")
         ax.set_title("{}: bagpipes fit, n_live={}, {} samples".format(

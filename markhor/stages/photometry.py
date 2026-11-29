@@ -51,6 +51,10 @@ COLUMNS = (["band", "label", "image", "segment_id", "npix", "bkg_per_pix", "flux
             "mag_ab", "mag_ab_err", "a_lambda", "a_lambda_source", "mag_ab_dered",
             "mag_ab_dered_err"] + FLUX_COLUMNS + ["dra_arcsec", "ddec_arcsec", "note"] + QSO_COLUMNS
            + EA_COLUMNS + FWD_COLUMNS)
+# A band's psf_stretch: psfsize (imgfwd.psf_stretch): the stretch w of the band PSF and the DR10 psfsize
+# at the target and at the band PSF's stars (1, nan, nan on the other forward-model rows). Written,
+# after COLUMNS, only by a forward-model target with such a band.
+STRETCH_COLUMNS = ["fwd_psf_stretch", "fwd_psfsize_arcsec", "fwd_psfsize_ref_arcsec"]
 
 
 def deredden_flux(fnu, fnu_err, a_lambda):
@@ -83,7 +87,7 @@ def phot_row(band, res, seg_id, a_lambda, a_source, dra, ddec, qso=None, ea=None
         ("dra_arcsec", dra), ("ddec_arcsec", ddec), ("note", res["note"]),
     ] + [(c, qso.get(c, "" if c in ("qso_flag", "qso_note") else np.nan)) for c in QSO_COLUMNS]
         + list(zip(EA_COLUMNS, ea_vals))
-        + [(c, fwd.get(c, "" if c in FWD_TEXT else np.nan)) for c in FWD_COLUMNS])
+        + [(c, fwd.get(c, "" if c in FWD_TEXT else np.nan)) for c in FWD_COLUMNS + STRETCH_COLUMNS])
 
 
 def fwd_result(res, r, band, header):
@@ -119,6 +123,9 @@ def fwd_columns(r, res_seg, fnu_per_cr, opts):
                     "fwd_dx_arcsec": fit["dx"] * r["scale"], "fwd_dy_arcsec": fit["dy"] * r["scale"],
                     "fwd_n_templates": fit["n_templates"], "fwd_neigh_frac": r["neigh_frac"],
                     "fwd_psf_fwhm": r["fwhm"], "fwd_kernel": str(opts["kernel"])})
+    if "psf_w" in r:
+        row.update({"fwd_psf_stretch": r["psf_w"], "fwd_psfsize_arcsec": r["psfsize"],
+                    "fwd_psfsize_ref_arcsec": r["psfsize_ref"]})
     return row
 
 
@@ -370,7 +377,8 @@ def run(ctx):
             ctx.log.warning("%s: no magnitude (%s); the band keeps only its flux, %.4g +- %.4g uJy",
                             band.key, res["note"], row["fnu_ujy"], row["fnu_ujy_err"])
 
-    table = pd.DataFrame(rows, columns=COLUMNS)
+    stretch = use_fwd and any(imgfwd.psf_stretch_mode(b) != "off" for b in cfg.bands_list if not b.space)
+    table = pd.DataFrame(rows, columns=COLUMNS + (STRETCH_COLUMNS if stretch else []))
     table.to_csv(str(ctx.product("table")), index=False)
     plot_stamps(ctx.product("plot"), stamps, seg_id, cfg, size_arcsec, bool(pcfg.apply_astrometry),
                 log=ctx.log)
@@ -399,6 +407,10 @@ def forward_band(ctx, tc, band, data, header, wcs, res, qrow, ea, opts, i_band, 
     try:
         r = imgfwd.measure_hst(tc, band, opts, rng) if band.space else \
             imgfwd.measure_band(tc, band, data, header, wcs, opts, rng)
+        if not band.space and band.get("clip_pass"):
+            # a second fit with the outliers outside the target masked, from a fresh generator of the seed
+            r = imgfwd.clip_pass(tc, band, data, header, wcs, opts, r,
+                                 np.random.default_rng([int(ctx.cfg.photometry.bkg_seed), 100 + i_band]))
     except Exception as exc:
         why = "forward model failed ({}: {}); segment photometry kept".format(type(exc).__name__, exc)
         ctx.log.warning("%s: %s", band.key, why)

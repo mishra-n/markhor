@@ -43,6 +43,8 @@ Indices (INDICES, log10)
     O3N2  R3 - N2                    O3S2  R3 - S2
     RS32  log(10^R3 + 10^S2)         Ne3O2 [NeIII]3869 / [OII]
     O1    [OI]6302 / Ha              (the [OI]-BPT abscissa)
+    N2O2  [NII]6585 / [OII]          N2S2  [NII]6585 / [SII]
+                                     (N/O tracers, Perez-Montero & Contini 2009; not used for O/H)
 
 An index containing limit species is an *upper* limit when every limit enters a numerator,
 a *lower* limit when every limit enters a denominator, and *unconstrained* (not used)
@@ -134,6 +136,8 @@ INDICES = OrderedDict([
     ("RS32", ([{"OIII_5008": 1, "Hbeta": -1}, {SII: 1, "Halpha": -1}], "R3 + S2 (linear)")),
     ("Ne3O2", ([{"NeIII_3869": 1, OII: -1}], "[NeIII]3869/[OII]3727+3729")),
     ("O1", ([{"OI_6302": 1, "Halpha": -1}], "[OI]6302/Ha")),
+    ("N2O2", ([{"NII_6585": 1, OII: -1}], "[NII]6585/[OII]3727+3729")),
+    ("N2S2", ([{"NII_6585": 1, SII: -1}], "[NII]6585/[SII]6718+6732")),
 ])
 
 # ---------------------------------------------------------------------------

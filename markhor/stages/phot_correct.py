@@ -1,7 +1,17 @@
-"""phot_correct: emission-line correction, template peg check and space-band peg.
+"""phot_correct: calibration terms, emission-line correction, template peg check and space-band peg.
 
+0. Calibration terms (band keys flux_scale_mag, aperture_ee_arcsec, crnl, zp_sys_mag;
+   markhor.phot_correct): cal_mag is added to the dereddened magnitude (flux x 10^(-0.4 cal_mag)),
+   its error cal_mag_err in quadrature, giving mag_ab_cal and fnu_cal_ujy. Only when some band sets
+   a term; otherwise the steps below start from the dereddened columns, as before.
 1. Emission lines: every band's dereddened magnitude is made fainter by the line flux its
    filter passes, from linefit/ews.csv (photometry.emline_correction).
+1b. Predicted lines (phot_correct.lines_outside_muse: predict): the lines linefit did not measure
+   (beyond the spectrum, dropped, never fitted) predicted from the measured ones
+   (markhor.phot_correct.predict); their band flux line_pred_ujy is subtracted from fnu_corr_ujy
+   (+- predict_err_frac of it) when it is at most predict_max_frac of the band flux (or of its
+   error, for a flux below its error), else the band gets a line_drop reason and sed_fit leaves
+   it out.
 2. Peg check: the via - reference colour predicted by templates at the target redshift
    must be within tolerance, or the peg would absorb a real colour (markhor.peg_check).
 3. Peg: offset = m_corr[reference] - m_corr[via] is added to photometry.peg.apply_to;
@@ -13,9 +23,11 @@ with flux <= 0 (whose magnitudes are nan) keeps a flux +- error for bagpipes.pho
     fnu_corr_ujy  = fnu_dered_ujy 10^(-0.4 emline_corr); the error scales the same way,
                     plus |fnu_corr_ujy| 0.4 ln10 emline_corr_err in quadrature
     fnu_final_ujy = fnu_corr_ujy 10^(-0.4 peg_offset); the error scales the same way
-    fnu_noline_ujy = fnu_dered_ujy 10^(-0.4 peg_offset): the peg without the line correction,
-                    for bagpipes.lines_in_sed (the peg offset is still measured on the
-                    line-corrected magnitudes: it is an aperture correction)
+    fnu_noline_ujy = (fnu_dered_ujy - line_pred_ujy) 10^(-0.4 peg_offset): the peg without
+                    linefit's line correction, for bagpipes.lines_in_sed, whose model carries
+                    linefit's lines; the accepted predicted lines (1b) stay subtracted (the
+                    peg offset is still measured on the line-corrected magnitudes: it is an
+                    aperture correction)
 
 For a positive flux, -2.5 log10(fnu_final_ujy) + 23.9 = mag_final and the relative
 errors match. The peg offset itself still comes from the via and reference magnitudes;
@@ -33,12 +45,22 @@ from markhor.filters import load_filter
 from markhor.photometry import EW_CAP_FACTOR, EW_CAP_MARGIN, emission_line_correction, line_flux_ratio
 
 FLUX_IN = ("fnu_dered_ujy", "fnu_dered_ujy_err")      # from phot_raw.csv
+MAG_IN = ("mag_ab_dered", "mag_ab_dered_err")
+FLUX_CAL = ("fnu_cal_ujy", "fnu_cal_ujy_err")          # FLUX_IN with the calibration terms
+MAG_CAL = ("mag_ab_cal", "mag_ab_cal_err")
 LN10_OVER_2P5 = 0.4 * np.log(10.0)                     # d ln f / d mag (absolute value)
 
 
 def has_fluxes(table):
     """True if the phot_raw table carries the dereddened flux columns."""
     return all(c in table.columns for c in FLUX_IN)
+
+
+def base_columns(table):
+    """(magnitude, flux) column pairs the corrections start from: the calibrated ones when the
+    calibration terms were applied, else the dereddened ones."""
+    cal = MAG_CAL[0] in table.columns
+    return (MAG_CAL if cal else MAG_IN), (FLUX_CAL if cal else FLUX_IN)
 
 
 def correct_flux(fnu, fnu_err, dmag, dmag_err=0.0):
@@ -108,15 +130,145 @@ def emission_lines(ctx, table, curves):
     table["ew_in_band"] = ew_band
     table["emline_corr"] = corr
     table["emline_corr_err"] = corr_err
-    table["mag_ab_corr"] = table["mag_ab_dered"] + corr
-    table["mag_ab_corr_err"] = np.hypot(table["mag_ab_dered_err"], corr_err)
+    (m_in, me_in), (f_in, fe_in) = base_columns(table)
+    table["mag_ab_corr"] = table[m_in] + corr
+    table["mag_ab_corr_err"] = np.hypot(table[me_in], corr_err)
     if has_fluxes(table):
-        f, e = correct_flux(table["fnu_dered_ujy"].values, table["fnu_dered_ujy_err"].values,
-                            corr, corr_err)
+        f, e = correct_flux(table[f_in].values, table[fe_in].values, corr, corr_err)
         table["fnu_corr_ujy"] = f
         table["fnu_corr_ujy_err"] = e
     for band, c, e, w in zip(table["band"], corr, corr_err, ew_band):
         ctx.log.info("%-11s EW in band %7.2f A  correction %+.4f +- %.4f mag", band, w, c, e)
+
+
+def calibrate(ctx, table):
+    """Add the calibration-term columns (markhor.phot_correct.CAL_COLUMNS), mag_ab_cal(_err) and,
+    with fluxes, fnu_cal_ujy(_err) to the phot_raw table in place, when some band sets a term.
+    Returns whether it did."""
+    from markhor import phot_correct as pc
+    if not pc.calibration_active(ctx.cfg, list(table["band"])):
+        return False
+    cal = pc.calibration(ctx.cfg, ctx.settings, table, ctx.log)
+    for c in pc.CAL_COLUMNS:
+        table[c] = cal[c]
+    table["mag_ab_cal"] = table["mag_ab_dered"] + cal["cal_mag"]
+    table["mag_ab_cal_err"] = np.hypot(table["mag_ab_dered_err"], cal["cal_mag_err"])
+    if has_fluxes(table):
+        f, e = correct_flux(table["fnu_dered_ujy"].values, table["fnu_dered_ujy_err"].values,
+                            cal["cal_mag"], cal["cal_mag_err"])
+        table["fnu_cal_ujy"] = f
+        table["fnu_cal_ujy_err"] = e
+    for band, m, me in zip(table["band"], cal["cal_mag"], cal["cal_mag_err"]):
+        if m != 0 or me != 0:
+            ctx.log.info("%-11s calibration %+.4f +- %.4f mag", band, m, me)
+    return True
+
+
+def lines_mode(cfg):
+    """phot_correct.lines_outside_muse as 'off' or 'predict' (YAML reads a bare off as false)."""
+    sec = cfg.get("phot_correct")
+    mode = sec.get("lines_outside_muse") if sec is not None else None
+    mode = "off" if mode in (None, False) else str(mode)
+    if mode not in ("off", "predict"):
+        raise ValueError("phot_correct.lines_outside_muse must be off or predict, not {!r}".format(mode))
+    return mode
+
+
+def predicted_lines(ctx, table, curves):
+    """phot_correct.lines_outside_muse: predict. Add line_pred_route, line_pred_ujy(_err),
+    line_pred_corr(_err), line_pred_lines and line_drop to the table in place, and take the
+    accepted predictions out of fnu_corr_ujy(_err) and mag_ab_corr(_err)."""
+    import pandas as pd
+    from markhor import phot_correct as pc
+    from markhor.registry import applicable
+    cfg = ctx.cfg
+    sec = cfg.phot_correct
+    max_frac, err_frac = float(sec.predict_max_frac), float(sec.predict_err_frac)
+    n = len(table)
+    lp, lp_err = np.zeros(n), np.zeros(n)
+    corr, corr_err = np.zeros(n), np.zeros(n)
+    names = np.array([""] * n, dtype=object)
+    drop = np.array([""] * n, dtype=object)
+    route = "none"
+    res = None
+    if not cfg.photometry.emline_correction:
+        route = "none: photometry.emline_correction is false"
+    elif not applicable("linefit", cfg) or not has_fluxes(table):
+        route = "none: no spectrum, nothing to predict from" if has_fluxes(table) else "none: no flux columns"
+    else:
+        ews = pd.read_csv(str(ctx.require("linefit", "ews")), float_precision="round_trip")
+        summary = ctx.read_json("linefit", "summary")
+        # the photometric continuum: SED bands with no flag, after the measured lines, at S/N >= 3
+        # (>= 1, then any positive flux, when fewer than two bands reach it)
+        fc, fe = table["fnu_corr_ujy"].values, table["fnu_corr_ujy_err"].values
+        flagged = np.zeros(n, dtype=bool)
+        for c in ("qso_flag", "fwd_flag"):
+            if c in table.columns:
+                flagged |= ~table[c].astype(str).str.strip().isin(["", "nan"]).values
+        sed = table["band"].isin(cfg.sed_band_keys).values & ~flagged & np.isfinite(fc) & (fc > 0)
+        for min_snr in (3.0, 1.0, 0.0):
+            use = sed & (fc >= min_snr * fe)
+            if use.sum() >= 2:
+                break
+        pivots = [curves[b].pivot for b in table["band"][use]]
+        continuum = pc.photometric_continuum(pivots, fc[use])
+        if continuum is None:
+            route = "none: no band with a positive flux for the continuum"
+        else:
+            from markhor.registry import spectrum_source
+            absolute = spectrum_source(cfg) == "muse" or str(cfg.slit.get("flux", "relative")) == "absolute"
+            res = pc.predict(cfg.z, ews, continuum, medium=summary.get("medium", "air"), absolute=absolute)
+            if res["anchor"] is None:
+                route = "none: " + "; ".join(res["notes"])
+            else:
+                route = "{} anchor, E(B-V)_gas {:.3f} ({}), spectrum scale {:.4g} ({})".format(
+                    res["anchor"], res["ebv"], res["dust"], res["scale"], res["scale_how"])
+                for note in res["notes"]:
+                    ctx.log.warning("predicted lines: %s", note)
+    ctx.log.info("predicted lines: %s", route)
+    if res is not None and res["lines"]:
+        lam = np.array([v[0] for v in res["lines"].values()])
+        flux = np.array([v[1] for v in res["lines"].values()])
+        keys = list(res["lines"])
+        for i, band in enumerate(table["band"]):
+            filt = curves[band]
+            per = np.array([pc.line_ujy(filt, [l], [f]) for l, f in zip(lam, flux)])
+            lp[i] = float(per.sum())
+            if not lp[i] > 0:
+                continue
+            lp_err[i] = err_frac * lp[i]
+            top = np.argsort(-per)
+            names[i] = ";".join("{}:{:.0f}%".format(keys[j], 100.0 * per[j] / lp[i]) for j in top
+                                if per[j] >= 0.05 * lp[i])
+            f, e = float(table["fnu_corr_ujy"].iloc[i]), float(table["fnu_corr_ujy_err"].iloc[i])
+            ref = max(f, e)
+            if not (np.isfinite(ref) and ref > 0 and lp[i] <= max_frac * ref):
+                drop[i] = "predicted lines {:.3g} uJy ({}) > {:.0%} of the band's {} {:.3g} uJy".format(
+                    lp[i], names[i], max_frac, "flux" if f >= e else "error", ref)
+                ctx.log.warning("%-11s dropped: %s", band, drop[i])
+                continue
+            f_new = f - lp[i]
+            table.loc[table.index[i], "fnu_corr_ujy"] = f_new
+            table.loc[table.index[i], "fnu_corr_ujy_err"] = float(np.hypot(e, lp_err[i]))
+            if f > 0 and f_new > 0:
+                corr[i] = -2.5 * np.log10(f_new / f)
+                corr_err[i] = lp_err[i] / f_new / LN10_OVER_2P5
+            else:
+                corr[i], corr_err[i] = np.nan, np.nan
+            ctx.log.info("%-11s predicted lines %.4g +- %.4g uJy (%s): %+.4f mag", band, lp[i], lp_err[i],
+                         names[i], corr[i])
+    table["line_pred_route"] = route
+    table["line_pred_ujy"] = lp
+    table["line_pred_ujy_err"] = lp_err
+    table["line_pred_corr"] = corr
+    table["line_pred_corr_err"] = corr_err
+    table["line_pred_lines"] = names
+    table["line_drop"] = drop
+    ok = np.isfinite(corr)
+    table.loc[ok, "mag_ab_corr"] = table.loc[ok, "mag_ab_corr"] + corr[ok]
+    table.loc[ok, "mag_ab_corr_err"] = np.hypot(table.loc[ok, "mag_ab_corr_err"], corr_err[ok])
+    table.loc[~ok, "mag_ab_corr"] = np.nan
+    table.loc[~ok, "mag_ab_corr_err"] = np.nan
 
 
 def run_check(ctx, table, curves):
@@ -196,7 +348,10 @@ def run(ctx):
         ctx.log.warning("photometry/phot_raw.csv has no %s columns (written before they existed): "
                         "no flux columns here; rerun photometry to get them", ", ".join(FLUX_IN))
     curves = {b: load_filter(cfg.band(b).filter_curve, name=b) for b in table["band"]}
+    calibrate(ctx, table)
     emission_lines(ctx, table, curves)
+    if lines_mode(cfg) == "predict":
+        predicted_lines(ctx, table, curves)
 
     rec = run_check(ctx, table, curves)
     enabled = peg.enabled
@@ -258,9 +413,15 @@ def run(ctx):
                             offset_err)
         table["fnu_final_ujy"] = f
         table["fnu_final_ujy_err"] = e
-        # the peg alone, for a model that carries the lines (bagpipes.lines_in_sed)
-        f, e = correct_flux(table["fnu_dered_ujy"].values, table["fnu_dered_ujy_err"].values, offset,
-                            offset_err)
+        # the peg alone, for a model that carries the lines (bagpipes.lines_in_sed). That model
+        # carries linefit's lines only, so the accepted predictions of the others stay subtracted.
+        f_in, fe_in = base_columns(table)[1]
+        f0, e0 = table[f_in].values, table[fe_in].values
+        if "line_pred_ujy" in table.columns:
+            kept = table["line_drop"].astype(str).str.strip().isin(["", "nan"]).values
+            f0 = f0 - np.where(kept, table["line_pred_ujy"].values, 0.0)
+            e0 = np.hypot(e0, np.where(kept, table["line_pred_ujy_err"].values, 0.0))
+        f, e = correct_flux(f0, e0, offset, offset_err)
         table["fnu_noline_ujy"] = f
         table["fnu_noline_ujy_err"] = e
         for band, fb, eb in zip(table["band"], f, e):
@@ -274,4 +435,7 @@ def run(ctx):
     if fluxes:
         out["fnu_final_ujy"] = {b: float("{:.6g}".format(f))
                                 for b, f in zip(table["band"], table["fnu_final_ujy"])}
+    if "line_drop" in table.columns:
+        out["line_pred_route"] = str(table["line_pred_route"].iloc[0])
+        out["line_drop"] = {b: d for b, d in zip(table["band"], table["line_drop"]) if d}
     return out

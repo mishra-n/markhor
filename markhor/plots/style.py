@@ -9,6 +9,8 @@ import: callers opt in with ``apj_style()`` (an ``rc_context``) or ``interior_ti
   true printed size (ApJ full width) so usetex sizes are literal points once included.
 """
 
+import re
+
 import matplotlib.pyplot as plt
 
 # Final printed size of the combined figure, in inches. ApJ \textwidth is 7.1 in; the
@@ -112,3 +114,59 @@ def tex_escape(text):
         else:
             out.append(ch)
     return "".join(out)
+
+
+# ---------------------------------------------------------------------------
+# band names (py3.7-safe: sed_fit's diagnostic figure uses them in the bagpipes env)
+# ---------------------------------------------------------------------------
+
+HST_FILTER = re.compile(r"^[fF]\d{3,4}[wWmMnNlLxX]$")     # F814W, f160w, ...
+# instrument tags, where a label's first word is long or ambiguous ('HSC wide' -> HSC by the first word)
+INSTRUMENT_TAG = {"MegaPipe": "MP", "FourStar": "FourStar", "VIKING": "VIK"}
+
+
+def band_parts(label, key=None):
+    """(instrument, filter) of a band label: 'HSC wide $g$' -> ('HSC wide', 'g'),
+    'WFC3 $f160w$' -> ('WFC3', 'F160W'); ('', None) without a $...$ group."""
+    s = str(label or "")
+    groups = re.findall(r"\$([^$]+)\$", s)
+    if not groups:
+        return "", None
+    name = groups[-1].strip()
+    if HST_FILTER.match(name):
+        name = name.upper()
+    return " ".join(re.sub(r"\$[^$]+\$", " ", s).split()), name
+
+
+def instrument_tag(instrument):
+    """The short instrument name of a stamp title or filter subscript ('' for HST)."""
+    words = str(instrument or "").split()
+    if not words or words[0] in ("HST",):
+        return ""
+    return INSTRUMENT_TAG.get(words[0], words[0])
+
+
+def short_title(label, key=None):
+    """A stamp title: '$g$ HSC' (filter + instrument), 'F814W' for HST filters; a label
+    without $...$ is kept (TeX-escaped)."""
+    inst, name = band_parts(label, key)
+    if name is None:
+        return tex_escape(label or key)
+    if HST_FILTER.match(name):
+        return name
+    tag = instrument_tag(inst)
+    return "${}$ {}".format(name, tex_escape(tag)) if tag else "${}$".format(name)
+
+
+def filter_letter(label, key=None, tagged=False, figure_label=None):
+    """The filter panel's letter: ``figure_label`` when set, else the label's last $...$ group
+    ('$g$', '$F814W$'), with its instrument as a subscript when ``tagged`` ('$g_{\\rm HSC}$')."""
+    if figure_label:
+        return str(figure_label)
+    inst, name = band_parts(label, key)
+    if name is None:
+        return r"$\mathrm{{{}}}$".format(tex_escape(label or key))
+    tag = instrument_tag(inst)
+    if tagged and tag:
+        return r"${}_{{\rm {}}}$".format(name, tex_escape(tag))
+    return "${}$".format(name)

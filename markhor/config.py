@@ -57,12 +57,25 @@ BAND_DEFAULTS = {
 }
 FLUX_METHODS = {"dn_over_exptime", "dn_gain_over_exptime", "as_is"}
 MAG_METHODS = {"zeropoint", "photflam", "header_zp"}
+# Forward-model band options (markhor.imgfwd; no defaults here, so the bands hash is unchanged without
+# them): psf_stretch off | psfsize, psfsize_band (its DR10 letter, default the key), clip_pass.
+BAND_KEYS |= {"psf_stretch", "psfsize_band", "clip_pass"}
+# figure_label: the band's letter in the summary's filter panel (TeX, e.g. '$g_{\rm HSC}$'; no
+# default: derived from label, markhor.plots.style.filter_letter)
+BAND_KEYS = BAND_KEYS | {"figure_label"}
 # `{key: X, drop: true}` in a file's `bands` removes band X defined by the files it includes.
 BAND_DROP = "drop"
 
 # Band keys resolved to paths.
 PATH_FIELDS = ["muse.cube", "segmap.file", "slit.file", "slit.aux_file"]
 BAND_PATH_FIELDS = ["image", "filter_curve"]
+
+# Per-band calibration terms (phot_correct; markhor.phot_correct.CAL_DEFAULTS) and bagpipes
+# error handling (sed.fit): flux_scale_mag, zp_sys_mag, aperture_ee_arcsec, crnl, err_floor,
+# drop_on_flag. Documented under phot_correct in defaults.yaml. Not in BAND_DEFAULTS: a band
+# that sets none of them keeps its config hash, and the code reads them with their defaults.
+BAND_KEYS = BAND_KEYS | {"flux_scale_mag", "zp_sys_mag", "aperture_ee_arcsec", "crnl", "err_floor",
+                         "drop_on_flag"}
 
 
 class ConfigError(ValueError):
@@ -396,8 +409,18 @@ class Config(Section):
 
     @property
     def stamp_order(self):
+        """figure.stamp_order, else the fitted bands (sed: true) by pivot wavelength (config order
+        when a filter curve cannot be read)."""
         order = self._data["figure"].get("stamp_order")
-        return list(order) if order else self.band_keys
+        if order:
+            return list(order)
+        keys = self.sed_band_keys
+        try:
+            from markhor.filters import load_filter
+            pivots = [load_filter(self.band(k).filter_curve, name=k).pivot for k in keys]
+        except (IOError, OSError, ValueError):
+            return keys
+        return [k for _, k in sorted(zip(pivots, keys), key=lambda t: t[0])]
 
     @property
     def astrometry_reference(self):
@@ -516,6 +539,9 @@ def load_config(path):
         errors.append("photometry.method 'fwdmodel' needs a reviewed hst_segmap (markhor sample hst-segments --apply)")
     if (data["photometry"].get("fwdmodel") or {}).get("kernel") not in ("matched", "direct", "moffat"):
         errors.append("photometry.fwdmodel.kernel must be 'matched', 'direct' or 'moffat'")
+    for b in data["bands"]:
+        if str(b.get("psf_stretch") or "off") not in ("off", "psfsize"):
+            errors.append("band '{}': psf_stretch must be 'off' or 'psfsize'".format(b.get("key")))
     if data["photometry"]["peg"].get("enabled") not in (True, False, "auto"):
         errors.append("photometry.peg.enabled must be true, false or auto")
     if data["photometry"]["peg"]["check"].get("on_fail") not in ("warn", "error"):
@@ -539,6 +565,16 @@ def load_config(path):
         errors.append("slit.flux must be 'relative' or 'absolute'")
     if data["slit_calib"].get("line_scale") not in ("per_line", "global"):
         errors.append("slit_calib.line_scale must be 'per_line' or 'global'")
+    mc = data["muse_calib"]
+    if mc.get("mode") not in ("bagpipes", "fixed"):
+        errors.append("muse_calib.mode must be 'bagpipes' or 'fixed'")
+    elif mc.get("mode") == "fixed":
+        if src != "muse":
+            errors.append("muse_calib.mode fixed is for spectrum_source muse")
+        if data["calib_lines"].get("source") != "linefit":
+            errors.append("muse_calib.mode fixed needs calib_lines.source: linefit")
+        if isinstance(mc.get("fixed"), bool) or not isinstance(mc.get("fixed"), (int, float)) or mc["fixed"] <= 0:
+            errors.append("muse_calib.mode fixed needs a factor muse_calib.fixed > 0")
 
     if errors:
         raise ConfigError("{}:\n  - {}".format(path, "\n  - ".join(errors)))
