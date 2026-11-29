@@ -91,7 +91,7 @@ BAND_KEYS = BAND_KEYS | {"figure_label"}
 BAND_DROP = "drop"
 
 # Band keys resolved to paths.
-PATH_FIELDS = ["muse.cube", "segmap.file", "slit.file", "slit.aux_file"]
+PATH_FIELDS = ["muse.cube", "segmap.file", "slit.file", "slit.aux_file", "phot_table.file"]
 BAND_PATH_FIELDS = ["image", "filter_curve"]
 
 # Per-band calibration terms (phot_correct; markhor.phot_correct.CAL_DEFAULTS) and bagpipes
@@ -209,9 +209,10 @@ def resolve_path(value, data_dir):
     return str(p)
 
 
-def _validate_bands(bands, data_dir, errors):
+def _validate_bands(bands, data_dir, errors, table=False):
     """Check and complete the merged bands. Unknown band keys are checked per file
-    (`_check_file`), where the error can name the file."""
+    (`_check_file`), where the error can name the file. With ``table`` (photometry_source: table)
+    a band is its key and filter curve only: there is no image to calibrate."""
     if not isinstance(bands, list) or not bands:
         errors.append("`bands` must be a non-empty list")
         return []
@@ -223,13 +224,21 @@ def _validate_bands(bands, data_dir, errors):
             continue
         b = dict(BAND_DEFAULTS)
         b.update(band)
-        for req in ("key", "image", "filter_curve", "flux_method", "mag_method"):
+        for req in (("key", "filter_curve") if table else
+                    ("key", "image", "filter_curve", "flux_method", "mag_method")):
             if b.get(req) in (None, ""):
                 errors.append("bands[{}] is missing '{}'".format(i, req))
         key = b.get("key")
         if key in seen:
             errors.append("duplicate band key '{}'".format(key))
         seen.add(key)
+        if table:
+            if b.get("label") is None:
+                b["label"] = str(key)
+            for field in BAND_PATH_FIELDS:
+                b[field] = resolve_path(b.get(field), data_dir)
+            out.append(b)
+            continue
         if b.get("flux_method") not in FLUX_METHODS:
             errors.append("band '{}': flux_method must be one of {}".format(key, sorted(FLUX_METHODS)))
         if b.get("mag_method") not in MAG_METHODS:
@@ -496,9 +505,12 @@ def load_config(path):
     data = _merge(defaults, user, "", [])     # unknown keys were reported file by file above
     data["include"] = [str(source) for source, _ in files[:-1]]
 
+    table = data.get("photometry_source") == "table"
     for dotted in REQUIRED:
         if dotted == "muse.cube" and data.get("spectrum_source") in ("slit", "none"):
             continue                      # no cube is read (astrometry then skips the MUSE image)
+        if dotted == "segmap.file" and table:
+            continue                      # no image and no cube: nothing to segment
         if _get_dotted(data, dotted) in (None, ""):
             errors.append("missing required key '{}'".format(dotted))
 
@@ -508,7 +520,7 @@ def load_config(path):
         data["paths"]["data_dir"] = data_dir
         for dotted in PATH_FIELDS:
             _set_dotted(data, dotted, resolve_path(_get_dotted(data, dotted), data_dir))
-        data["bands"] = _validate_bands(data["bands"], data_dir, errors)
+        data["bands"] = _validate_bands(data["bands"], data_dir, errors, table=table)
 
         keys = [b["key"] for b in data["bands"]]
         refs = {
@@ -572,14 +584,29 @@ def load_config(path):
         errors.append("photometry.peg.enabled must be true, false or auto")
     if data["photometry"]["peg"]["check"].get("on_fail") not in ("warn", "error"):
         errors.append("photometry.peg.check.on_fail must be 'warn' or 'error'")
+    psrc = data.get("photometry_source")
+    if psrc not in ("images", "table"):
+        errors.append("photometry_source must be 'images' or 'table'")
+    elif psrc == "table":
+        if not data["phot_table"].get("file"):
+            errors.append("photometry_source 'table' needs phot_table.file")
+        if data.get("spectrum_source") == "muse":
+            errors.append("photometry_source 'table' goes with spectrum_source 'slit' (a 1-D spectrum) or "
+                          "'none'; a cube target measures its photometry on images")
+        if data["photometry"].get("method") != "segment":
+            errors.append("photometry_source 'table' needs photometry.method: segment (the default)")
+        if data["photometry"]["peg"].get("reference") is not None:
+            errors.append("photometry_source 'table' needs photometry.peg.reference: null")
+        if str((data["photometry"].get("qso_subtraction") or {}).get("method") or "none") != "none":
+            errors.append("photometry_source 'table' needs photometry.qso_subtraction.method: none")
     src = data.get("spectrum_source")
     if src not in ("muse", "slit", "none"):
         errors.append("spectrum_source must be 'muse', 'slit' or 'none'")
     elif src != "muse":
         if src == "slit" and not data["slit"].get("file"):
             errors.append("spectrum_source 'slit' needs slit.file")
-        if src == "slit" and data["slit"].get("format") not in ("spec1d", "1dspec", "cosmos", "desi"):
-            errors.append("slit.format must be 'spec1d', '1dspec', 'cosmos' or 'desi'")
+        if src == "slit" and data["slit"].get("format") not in ("spec1d", "1dspec", "cosmos", "desi", "table"):
+            errors.append("slit.format must be 'spec1d', '1dspec', 'cosmos', 'desi' or 'table'")
         if data["bagpipes"].get("use_spectrum"):
             errors.append("spectrum_source '{}' needs bagpipes.use_spectrum: false (a slit spectrum is "
                           "calibrated against the photometric fit, not fitted)".format(src))

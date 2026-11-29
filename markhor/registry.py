@@ -122,6 +122,23 @@ SOURCE_KEYS = {
 # Stages that measure or use the target's own spectrum: not applicable without one.
 SPECTRUM_STAGES = ("spectrum", "linefit", "calib_lines", "sfr", "ism")
 
+# Where a target's photometry comes from (the top-level config key photometry_source): measured on
+# the band images (images, the default) or read from a table of fluxes (table; markhor.phottable).
+PHOTOMETRY_SOURCES = ("images", "table")
+# Stages that work on the band images: not applicable to a target whose photometry is a table.
+IMAGE_STAGES = ("astrometry",)
+# The stages that hash photometry_source and phot_table, and only when the source is not images:
+# a target with images hashes exactly what it did before these keys existed.
+PHOTOMETRY_SOURCE_STAGES = ("photometry", "figure")
+PHOTOMETRY_SOURCE_KEYS = ["photometry_source", "phot_table"]
+
+
+def photometry_source(cfg):
+    src = str(cfg.get("photometry_source") or "images")
+    if src not in PHOTOMETRY_SOURCES:
+        raise ValueError("photometry_source must be one of {}, not {!r}".format(PHOTOMETRY_SOURCES, src))
+    return src
+
 
 def spectrum_source(cfg):
     src = str(cfg.get("spectrum_source") or "muse")
@@ -136,6 +153,8 @@ def config_keys(name, cfg):
     src = spectrum_source(cfg)
     if src != "muse":
         keys += ["spectrum_source"] + SOURCE_KEYS.get(name, {}).get(src, [])
+    if name in PHOTOMETRY_SOURCE_STAGES and photometry_source(cfg) != "images":
+        keys += PHOTOMETRY_SOURCE_KEYS
     # muse_calib changes only the targets that leave its default (user 2026-11-03)
     if name == "calib_lines" and str((cfg.get("muse_calib") or {}).get("mode") or "bagpipes") != "bagpipes":
         keys += ["muse_calib"]
@@ -144,8 +163,18 @@ def config_keys(name, cfg):
 
 def applicable(name, cfg):
     """False for a stage that has nothing to do for this target (the spectrum stages of a
-    photometry-only target); the runner records it as n/a instead of running it."""
-    return not (spectrum_source(cfg) == "none" and name in SPECTRUM_STAGES)
+    photometry-only target, the image stages of a target whose photometry is a table); the runner
+    records it as n/a instead of running it."""
+    return na_reason(name, cfg) is None
+
+
+def na_reason(name, cfg):
+    """Why stage ``name`` has nothing to do for this target, or None when it applies."""
+    if spectrum_source(cfg) == "none" and name in SPECTRUM_STAGES:
+        return "spectrum_source {}".format(cfg.get("spectrum_source"))
+    if photometry_source(cfg) == "table" and name in IMAGE_STAGES:
+        return "photometry_source {}".format(cfg.get("photometry_source"))
+    return None
 
 
 def upstream_closure(names):
@@ -243,6 +272,8 @@ def external_inputs(name, cfg, settings):
             out = [field_offsets_path(cfg.target.field, settings)]
         else:
             out = images + ([cfg.muse.cube] if cfg.astrometry.include_muse and cfg.muse.cube else [])
+    elif name == "photometry" and photometry_source(cfg) == "table":
+        out = [cfg.phot_table.file]
     elif name == "photometry":
         out = images + [cfg.segmap.file] + ([allspec] if cfg.reddening.source == "catalog" else [])
         qs = cfg.photometry.get("qso_subtraction")

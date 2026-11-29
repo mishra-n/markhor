@@ -37,14 +37,19 @@ def run(ctx):
         log.info("no LaTeX: the summary is drawn with matplotlib's own text layout")
 
     # --- stamps -------------------------------------------------------------
-    offsets = load_offsets(ctx.require("astrometry", "offsets"))
-    stamp_ref = cfg.figure.stamp_reference or cfg.astrometry_reference
-    stamps = cutouts.load_stamps(cfg, offsets)
-    ref_wcs = cutouts.reference_wcs(cfg, offsets, stamp_ref)
+    from markhor.registry import photometry_source
     center = SkyCoord(ra=float(cfg.target.ra) * u.deg, dec=float(cfg.target.dec) * u.deg)
-    uncorrected = [s.key for s in stamps if s.key not in offsets]
-    if uncorrected:
-        log.warning("no astrometric offset for %s; drawn with the header WCS", uncorrected)
+    if photometry_source(cfg) == "table":
+        log.info("photometry from a table (photometry_source table): no image stamps")
+        stamp_ref, stamps, ref_wcs = None, [], None
+    else:
+        offsets = load_offsets(ctx.require("astrometry", "offsets"))
+        stamp_ref = cfg.figure.stamp_reference or cfg.astrometry_reference
+        stamps = cutouts.load_stamps(cfg, offsets)
+        ref_wcs = cutouts.reference_wcs(cfg, offsets, stamp_ref)
+        uncorrected = [s.key for s in stamps if s.key not in offsets]
+        if uncorrected:
+            log.warning("no astrometric offset for %s; drawn with the header WCS", uncorrected)
 
     # --- SED + filters --------------------------------------------------------
     sed_panel = sed.load_sed_panel(ctx.require("sed_products", "panel"))

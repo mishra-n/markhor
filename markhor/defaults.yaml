@@ -88,6 +88,18 @@ hst_segmap:
 #   clip_pass      true: refit with > 5 sigma outliers outside the target masked, |change| added to the error (WFC3/IR)
 bands: []
 
+# Where the target's photometry comes from: images (measured on the band images; the default) | table
+# (ready fluxes or magnitudes, the `phot_table` block; markhor.phottable). With a table the bands need
+# only `key` and `filter_curve`, there is no astrometry stage, and the spectrum is a 1-D one or none
+# (spectrum_source: slit | none). photometry_source and phot_table are top-level keys that a target
+# with images never hashes (registry.config_keys), so adding them reran nothing.
+photometry_source: images
+
+phot_table:
+  file: null              # CSV with a header: band, fnu_ujy, fnu_ujy_err (or mag_ab, mag_ab_err), and
+                          # optionally a_lambda and note; one row per band (markhor.phottable)
+  dereddened: false       # true: the table's fluxes are already corrected for Galactic extinction
+
 reddening:
   source: catalog         # catalog: A_<reddening_key> of the field in CUBS_allspec | table: a_lambda only
 
@@ -295,6 +307,7 @@ slit:
   member: null            # the file's path inside the zip archive (read in place, never extracted)
   aux_file: null          # the same object's 6-plane 1dspec image (SKY plane, header), or null
   format: null            # spec1d (redshift-tool table) | 1dspec (6-plane image) | cosmos (multi-slit) | desi
+                          # | table (any 1-D spectrum: a FITS table or text file with wave, flux, err columns)
   object: null            # format cosmos: the slit's OBJnnn value (the catalogue ID)
   instrument: null        # LDSS3 | IMACS_150l | IMACS_200l | DESI
   mask: null              # the slit mask (provenance)

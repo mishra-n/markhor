@@ -65,6 +65,7 @@ STAMP_LEFT, STAMP_WSPACE = 0.10, 0.06
 # its own STAMP_TOP of title room; everything below moves down and the page grows by that much,
 # so up to seven bands keep the 7.1 x 6.0 in page.
 MAX_STAMPS_ONE_ROW = 7
+NO_STAMP_TOP = 0.10     # inches above the filter panel on a page without stamps
 TRANS_H, TRANS_GAP, SED_H, SED_BELOW = 0.57, 0.04, 1.50, 0.36
 LINE_H = 1.75
 
@@ -97,7 +98,9 @@ def _fr_y_from_top(inches, page_h=FINAL_H):
 
 
 def stamp_rows(n_stamps):
-    """(rows, stamps per row) of the stamp block."""
+    """(rows, stamps per row) of the stamp block; (0, 0) without stamps (photometry from a table)."""
+    if int(n_stamps) <= 0:
+        return 0, 0
     n = max(1, int(n_stamps))
     if n <= MAX_STAMPS_ONE_ROW:
         return 1, n
@@ -105,8 +108,12 @@ def stamp_rows(n_stamps):
 
 
 def stamp_extra(n_stamps):
-    """Inches the stamp block adds to the 6.0 in page (0 for one row)."""
-    return (stamp_rows(n_stamps)[0] - 1) * (STAMP_TOP + STAMP_H)
+    """Inches the stamp block adds to the 6.0 in page (0 for one row). Without stamps the block and
+    its gap go, and NO_STAMP_TOP inches stay above the filter panel."""
+    rows = stamp_rows(n_stamps)[0]
+    if rows == 0:
+        return NO_STAMP_TOP - (STAMP_TOP + STAMP_H + STAMP_GAP)
+    return (rows - 1) * (STAMP_TOP + STAMP_H)
 
 
 def page_height(n_stamps=6):
@@ -138,6 +145,8 @@ def _stamp_cells(fig, n_stamps, page_h):
     """The stamps' SubplotSpecs: one GridSpec row (<= MAX_STAMPS_ONE_ROW), else two rows of
     ceil(n / 2) cells of the same width, the second row's cells centred under the first's."""
     rows, ncol = stamp_rows(n_stamps)
+    if rows == 0:
+        return []
     right = 1.0 - _fr_x(R_MARGIN)
     if rows == 1:
         return fig.add_gridspec(
@@ -368,7 +377,8 @@ def render_summary(data, out_path, usetex=True, dpi=300):
             gs_cut, gs_sed, gs_env, gs_cb, gs_line, gs_sfms = build_layout(
                 fig, n_stamps=len(data.stamps), n_lines=len(data.line_panels),
                 note_h=NOTE_H if (note and data.line_panels) else 0.0, with_env=with_env)
-            add_cutouts(fig, gs_cut, data)
+            if data.stamps:
+                add_cutouts(fig, gs_cut, data)
             add_sed_and_filters(fig, gs_sed, data)
             if with_env:
                 ax_env, _ = add_environment(fig, gs_env, gs_cb, data)

@@ -257,6 +257,10 @@ def run(ctx):
     import pandas as pd
 
     cfg = ctx.cfg
+    from markhor.registry import photometry_source
+    if photometry_source(cfg) == "table":
+        from markhor import phottable
+        return phottable.run_stage(ctx)
     pcfg = cfg.photometry
     offsets = {}
     if pcfg.apply_astrometry or (cfg.segmap.aperture_arcsec is not None and cfg.segmap.aperture_frame == "muse"):

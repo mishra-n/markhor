@@ -19,7 +19,7 @@ from markhor.config import load_config, load_settings
 from markhor.layout import Layout, guard_write
 from markhor.manifest import code_hash, freshness, now, read_manifest
 from markhor.registry import (STAGES, applicable, config_keys, downstream_closure, get_stage,
-                              upstream_closure)
+                              na_reason, upstream_closure)
 from markhor.stage import stage_code_files, stage_inputs
 
 LOCK_NAME = ".lock"
@@ -175,7 +175,7 @@ def _run_stages(names, cfg, settings, layout, force, dry_run, keep_going):
             print("  {:<13} skipped (dependency failed)".format(name))
             continue
         if not applicable(name, cfg):
-            print("  {:<13} n/a (spectrum_source {})".format(name, cfg.get("spectrum_source")))
+            print("  {:<13} n/a ({})".format(name, na_reason(name, cfg)))
             if not dry_run:
                 _record_not_applicable(name, cfg, layout)
             continue
@@ -206,7 +206,7 @@ def _record_not_applicable(name, cfg, layout):
             guard_write(p, layout).unlink()
     write_manifest(layout.manifest(name), {
         "stage": name, "target": cfg.name, "config_file": cfg.source, "status": NOT_APPLICABLE,
-        "reason": "spectrum_source {}".format(cfg.get("spectrum_source")), "started": now(),
+        "reason": na_reason(name, cfg), "started": now(),
         "finished": now(), "seconds": 0.0, "outputs": []})
 
 
