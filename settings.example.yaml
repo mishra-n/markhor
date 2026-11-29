@@ -1,0 +1,29 @@
+# Machine settings for markhor. Optional: with no settings file every stage runs under the Python
+# that runs `markhor`, and the run directories go to ./runs.
+#
+# markhor looks for this file in $MARKHOR_SETTINGS, then settings.yaml at the top of the clone, then
+# ~/.config/markhor/settings.yaml. Copy this file to one of those and edit it.
+
+# Where the run directories go: <output_root>/<target name>/<stage>/...
+output_root: ./runs
+
+# Python interpreters of the stage environments. Leave `envs` out when one environment has
+# everything (the usual case). Give `bagpipes` when bagpipes lives in a separate environment: the
+# two SED stages (sed_fit, sed_products) then run under it and every other stage under `fitting`.
+# envs:
+#   fitting: /path/to/envs/markhor/bin/python
+#   bagpipes: /path/to/envs/bagpipes/bin/python
+
+# Directories markhor must never write into (your raw data), checked before every write.
+# read_only_roots:
+#   - /path/to/raw/data
+
+# `markhor batch run`: how many targets run at once when -j is not given.
+# batch:
+#   jobs: 4
+
+# Config keys forced on every target, on top of its own file. They enter the stage hashes like any
+# other config value. Useful to run a whole set of targets with one change into another output_root.
+# config_overrides:
+#   bagpipes:
+#     n_live: 200
