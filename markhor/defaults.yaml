@@ -310,7 +310,7 @@ slit:
   medium: vacuum          # wavelength medium of the spectrum: vacuum | air
   flux: relative          # relative (sensitivity-corrected, arbitrary scale) | absolute (erg/s/cm2/A)
   trusted_range: null     # [lo, hi] observed Angstrom; null: the instrument's (markhor.slitspec.INSTRUMENTS)
-  heliocentric: auto      # auto: corrected when the header gives the date and site | none
+  heliocentric: auto      # auto: corrected when the header gives the date (format table: and the site) | none
   telluric: mask          # mask: the A and B bands get no weight in relative spectra | none
   sky_residual_frac: 0.05 # this fraction of the sky spectrum is added to the error in quadrature
   lsf_fwhm: null          # LSF FWHM [A] when no sky lines can be measured; null: the instrument's

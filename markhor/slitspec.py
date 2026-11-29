@@ -477,7 +477,12 @@ def prepare(spec, slit, z, ra, dec):
     keys += [("SKYMED", med or "none", "medium of the [OI] sky lines (none: no sky spectrum)"),
              ("SKYDVAC", round(dvac, 3) if dvac is not None else 0.0, "[OI] centroid - vacuum wavelength [A]")]
     # heliocentric correction
-    v = heliocentric_kms(spec["header"], ra, dec) if str(slit.get("heliocentric", "auto")) == "auto" else None
+    auto = str(slit.get("heliocentric", "auto")) == "auto"
+    if auto and str(slit.get("format")) == "table" and not ("SITELONG" in spec["header"] and "SITELAT" in spec["header"]):
+        # a table from any instrument: without the site in its header it is taken as given (the
+        # named formats come from one observatory, whose position is the fallback)
+        auto = False
+    v = heliocentric_kms(spec["header"], ra, dec) if auto else None
     if v is not None:
         wave = wave * (1.0 + v / C_KMS)
     keys += [("HELIOCOR", v is not None, "heliocentric correction applied to WAVE"),

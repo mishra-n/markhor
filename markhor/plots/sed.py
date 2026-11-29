@@ -414,11 +414,12 @@ def draw_sed_panel(ax, d, *, label_fs=30, tick_fs=30, legend_fs=30, ms_scale=1.0
         for k in (-1, 0, 1):
             ey = np.where(is_limit, 0.0, np.atleast_1d(d["phot_err"]))
             legend_pts.append(np.column_stack([np.atleast_1d(d["phot_x"]), (phot_plot_y + k * ey) / scale]))
-        # One off-screen black series purely to give the legend a neutral "Photometry"
-        # swatch; the real points are per-band coloured.
+        # One black series that draws nothing (its points are NaN), purely to give the legend a
+        # neutral "Photometry" swatch; the real points are per-band coloured. (It used to be drawn
+        # 100 units below the data, which is on-screen for a bright galaxy.)
         # (the switched-off bands left out: their x1e6 error bars would reach into view)
         on = ~off
-        ax.errorbar(np.atleast_1d(d["phot_x"])[on], np.atleast_1d(d["phot_y"])[on] / scale - 100,
+        ax.errorbar(np.atleast_1d(d["phot_x"])[on], np.full(int(on.sum()), np.nan),
                     yerr=np.atleast_1d(d["phot_err"])[on] / scale,
                     fmt="o", color="black", ms=12 * ms_scale, label="Photometry", zorder=15,
                     markeredgecolor="none", markeredgewidth=1.5 * lw_scale,

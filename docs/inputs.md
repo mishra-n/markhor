@@ -35,7 +35,7 @@ relative to the folder that holds the target file.
 ## Filter curves
 
 Each band needs a filter curve: a text file with two columns, wavelength in Angstrom and
-throughput. The curves in `filters/` cover DECam, HSC, MegaCam, VISTA, HST ACS F814W, WFC3/IR
+throughput. The curves in `filters/` cover SDSS, DECam, HSC, MegaCam, VISTA, HST ACS F814W, WFC3/IR
 F140W and F160W, and the Magellan IMACS and LDSS3 Sloan filters; `filters/README.md` gives the
 source of each. Use your own file for any other band.
 
@@ -158,10 +158,17 @@ Settings that matter:
 - **`slit.medium`** is the wavelength convention of the file. Results are in vacuum.
 - **`slit.lsf_fwhm`** is the instrument's line-spread function, FWHM in Angstrom. Always give it.
   If the file has a `sky` column with at least four clean sky lines, the width measured from them
-  is used instead. `slit.lsf_floor` scales the LSF (1.0 uses it as given; a compact source in a
-  wide slit can have narrower lines than the sky).
-- **`slit.flux: relative`** (the default) means the flux scale is not trusted. The telluric A and B
-  bands are then masked.
+  is used instead, and `lsf_fwhm` is only the fallback; leave the column out to use your number.
+- **`slit.lsf_floor`** (default 0.6) lets the line fit use an LSF down to that fraction of the
+  nominal one, because a compact source in a wide slit has narrower lines than the sky. Set 1.0
+  for a fibre or whenever the LSF is known, as the example above does.
+- **`slit.flux: relative`** (the default) means the flux scale is not trusted.
+- **`slit.telluric: mask`** (the default) gives the telluric A and B bands no weight in a
+  relative spectrum. If a line you need falls there and the spectrum is already corrected for
+  telluric absorption, set `none`.
+- **`slit.heliocentric: auto`** (the default) shifts the wavelengths to the heliocentric frame
+  when the file's header gives the observing date and the site (`DATE-OBS`, `SITELONG`,
+  `SITELAT`). Set `none` for a spectrum that is already heliocentric, as survey spectra are.
 - **`slit.trusted_range: [lo, hi]`** limits the wavelengths used; by default the whole spectrum.
 
 ### How a 1-D spectrum gets its flux scale
