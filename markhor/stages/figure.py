@@ -28,13 +28,28 @@ from markhor.imaging import load_offsets
 from markhor.plots import cutouts, lines_panel, sed, style, summary
 
 
+class TexFailure(RuntimeError):
+    """LaTeX is installed but could not typeset the figure (a missing font or package)."""
+
+
 def run(ctx):
+    usetex = style.tex_available()
+    if not usetex:
+        ctx.log.info("no LaTeX: the summary is drawn with matplotlib's own text layout")
+    try:
+        return _run(ctx, usetex)
+    except TexFailure as exc:
+        # as the other stages' plots: fall back to matplotlib's own text layout. Everything is built
+        # again, because the labels were escaped for LaTeX.
+        ctx.log.warning("LaTeX could not typeset the summary (%s); drawing it with matplotlib's own text "
+                        "layout (MARKHOR_USETEX=0 skips the attempt)", str(exc).strip().splitlines()[0][:200])
+        return _run(ctx, False)
+
+
+def _run(ctx, usetex):
     cfg = ctx.cfg
     log = ctx.log
-    usetex = style.tex_available()
     style.set_tex(usetex)
-    if not usetex:
-        log.info("no LaTeX: the summary is drawn with matplotlib's own text layout")
 
     # --- stamps -------------------------------------------------------------
     from markhor.registry import photometry_source
@@ -97,7 +112,12 @@ def run(ctx):
         sed_panel=sed_panel, filter_curves=curves, line_panels=panels, environment=env,
         sfr=sfr, options=options, ism=ism, line_note=_line_note(ctx))
     out = ctx.product("summary")
-    summary.render_summary(data, out, usetex=usetex)
+    try:
+        summary.render_summary(data, out, usetex=usetex)
+    except Exception as exc:
+        if not usetex:
+            raise
+        raise TexFailure(str(exc))
     log.info("wrote %s", out)
 
     in_view = None
@@ -155,8 +175,11 @@ def _line_note(ctx):
     src = spectrum_source(cfg)
     if src == "muse":
         return None
+    named = bool(cfg.slit.get("instrument"))        # False: a 1-D spectrum of no named instrument, or none
     inst = tex_escape(str(cfg.slit.get("instrument") or "slit").replace("_", " "))
     mask = tex_escape(str(cfg.slit.get("mask") or ""))
+    if src == "none" and not named:
+        return "Photometry only: no spectrum, no emission lines"
     if src == "none":
         return "No {} spectrum of this galaxy on local disk{}:\nphotometry only, no emission lines".format(
             inst, " (mask {})".format(mask) if mask else "")
@@ -173,8 +196,13 @@ def _line_note(ctx):
         short = next((s for k, s in NOTE_REASONS if k in str(why)), " ".join(str(why).split()[:2]))
         by_reason.setdefault(short, []).append(_note_name(n))
     dropped = "; ".join("{}: {}".format(k, ", ".join(_join_doublets(v))) for k, v in by_reason.items())
+    tail = ("not fitted -- " + dropped) if dropped else ""
+    if not named:
+        import textwrap
+        first = "1-D spectrum{} -- lines fitted: {}".format(scale_note, ", ".join(fitted) or "none")
+        return "\n".join(textwrap.wrap(first, 92) + ([tail] if tail else []))
     return "{} {} slit spectrum{} -- lines fitted: {}\n{}".format(
-        inst, mask, scale_note, ", ".join(fitted) or "none", ("not fitted -- " + dropped) if dropped else "")
+        inst, mask, scale_note, ", ".join(fitted) or "none", tail)
 
 
 def _calibrate_relative_panels(ctx, spec_path, panels):

@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use markhor, please cite the software and the paper below."
+type: software
+title: markhor
+version: 0.1.0
+repository-code: "https://github.com/mishra-n/markhor"
+authors:
+  - family-names: Mishra
+    given-names: Nishant
+references:
+  - type: article
+    authors:
+      - family-names: Mishra
+        given-names: Nishant
+      - name: "et al."
+    year: 2026
+    title: "in preparation"
+    status: in-preparation

@@ -74,6 +74,11 @@ def apj_style(usetex=True):
     """``rc_context`` with APJ_RC; ``usetex=False`` for quick renders without LaTeX."""
     rc = dict(APJ_RC)
     rc["text.usetex"] = bool(usetex)
+    if not usetex:
+        # matplotlib's own layout with its Computer Modern fonts: close to the LaTeX page in look and
+        # in text widths, which the layout was budgeted for
+        rc.update({"font.serif": ["cmr10", "DejaVu Serif"], "mathtext.fontset": "cm",
+                   "axes.formatter.use_mathtext": True, "axes.unicode_minus": False})
     return plt.rc_context(rc)
 
 

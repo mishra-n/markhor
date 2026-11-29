@@ -65,7 +65,7 @@ STAMP_LEFT, STAMP_WSPACE = 0.10, 0.06
 # its own STAMP_TOP of title room; everything below moves down and the page grows by that much,
 # so up to seven bands keep the 7.1 x 6.0 in page.
 MAX_STAMPS_ONE_ROW = 7
-NO_STAMP_TOP = 0.10     # inches above the filter panel on a page without stamps
+NO_STAMP_TOP = 0.30     # inches above the filter panel on a page without stamps
 TRANS_H, TRANS_GAP, SED_H, SED_BELOW = 0.57, 0.04, 1.50, 0.36
 LINE_H = 1.75
 
