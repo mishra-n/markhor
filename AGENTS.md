@@ -35,7 +35,7 @@ pip install -e ".[bagpipes,dev]"          # from the clone; see docs/installatio
 pytest -q                                  # about a minute
 markhor stages                             # the stage list
 markhor demo --out demo                    # synthetic data + two target files + truth.json
-markhor run demo/demo_table.yaml           # about six minutes
+markhor run demo/demo_table.yaml           # about five minutes
 markhor run TARGET.yaml --from STAGE       # rerun a stage and everything after it
 markhor run TARGET.yaml --dry-run          # what would run, and why
 markhor status TARGET.yaml                 # per-stage status and freshness

@@ -1,12 +1,18 @@
-# run products and snapshots (large, regenerable)
+# run directories and demo data (regenerable)
 runs/
-runs_baseline/
-# python / tooling caches
+demo/
+tutorials/demo/
+tutorials/runs/
+tutorials/work/
+tutorials/executed/
+# python and tooling caches
 __pycache__/
 *.pyc
 .pytest_cache/
-# figure booklets (regenerable from the runs: scripts/make_booklets.py)
-figures/
+.ipynb_checkpoints/
+*.egg-info/
+# a machine's own settings (copy settings.example.yaml)
+/settings.yaml
 # agent tooling (worktrees, local settings) and dated backup copies
 .claude/
 *.bak-*
