@@ -59,7 +59,7 @@ Z_OFFSET = (0.10, -0.06)    # arcsec east, north: where the z image's WCS puts e
 CUBE_SCALE, CUBE_N = 0.2, 41
 CUBE_WAVE = (4750.0, 1.25, 3681)          # first air wavelength, step, planes
 CUBE_CALIB = (0.90, 0.05)                 # cube flux = truth x c0 (1 + tilt t), t from -1 (blue) to 1 (red)
-CUBE_SNR = 10.0                           # continuum S/N per wavelength pixel of the summed segment
+CUBE_SNR = 4.0                            # continuum S/N per wavelength pixel of the summed segment
 SKY_LINES_AIR = (5577.34, 6300.30, 7914.0)
 SPEC1D_WAVE = (4700.0, 1.0, 4601)         # vacuum
 SPEC1D_FWHM = 3.0                         # Angstrom, constant
@@ -361,6 +361,7 @@ astrometry:
   region: all
 bagpipes:
   photometry: flux
+  n_live: 200              # half the default, to keep the demo short
 """
 
 TABLE_TARGET = """\
@@ -391,7 +392,7 @@ bagpipes:
 """
 
 
-def write_targets(out, data_dir):
+def write_targets(out, data_dir, route="both"):
     ifu_bands = "\n".join(
         "  - {{key: {b}, label: '${b}$', image: {b}.fits, filter_curve: '{f}', flux_method: as_is, "
         "mag_method: zeropoint, zp: {zp}, a_lambda: {a}}}".format(b=b, f=FILTER_FILES[b], zp=IMAGE_ZP, a=a)
@@ -399,33 +400,36 @@ def write_targets(out, data_dir):
     table_bands = "\n".join("  - {{key: {b}, label: '${b}$', filter_curve: '{f}'}}".format(b=b, f=FILTER_FILES[b])
                             for b in BANDS)
     common = dict(ra=RA0, dec=DEC0, z=Z, data_dir=str(data_dir))
-    (out / "demo_ifu.yaml").write_text(IFU_TARGET.format(bands=ifu_bands, **common))
-    (out / "demo_table.yaml").write_text(TABLE_TARGET.format(bands=table_bands, fwhm=SPEC1D_FWHM, **common))
+    if route in ("ifu", "both"):
+        (out / "demo_ifu.yaml").write_text(IFU_TARGET.format(bands=ifu_bands, **common))
+    if route in ("table", "both"):
+        (out / "demo_table.yaml").write_text(TABLE_TARGET.format(bands=table_bands, fwhm=SPEC1D_FWHM, **common))
 
 
 def write_demo(out, route="both", seed=0):
-    """Write the demo data, target files and truth.json under ``out``; returns the truth dict."""
+    """Write the demo data, target files and truth.json under ``out``; returns the truth dict.
+
+    ``route`` ifu or table writes only that route's files and leaves the other's alone. Each file has
+    its own noise stream, so a file is the same whichever route option wrote it."""
     if route not in ("ifu", "table", "both"):
         raise ValueError("route must be ifu, table or both")
     out = Path(out).resolve()
     data_dir = out / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    rng = np.random.RandomState(int(seed))
+    def rng(k):                 # an independent noise stream per file
+        return np.random.RandomState([int(seed), k])
+
     tpl = load_template()
     fluxes = line_fluxes(tpl)
     fnu = band_fluxes(tpl, fluxes)
     if route in ("ifu", "both"):
-        write_images(data_dir, fnu, rng)
+        write_images(data_dir, fnu, rng(1))
         write_segmap(data_dir)
-        write_cube(data_dir, tpl, fluxes, rng)
+        write_cube(data_dir, tpl, fluxes, rng(2))
     if route in ("table", "both"):
-        write_phot_table(data_dir, fnu, rng)
-        write_spec1d(data_dir, tpl, fluxes, rng)
-    write_targets(out, data_dir)
-    if route == "ifu":
-        (out / "demo_table.yaml").unlink()
-    if route == "table":
-        (out / "demo_ifu.yaml").unlink()
+        write_phot_table(data_dir, fnu, rng(3))
+        write_spec1d(data_dir, tpl, fluxes, rng(4))
+    write_targets(out, data_dir, route)
     t = truth()
     t["seed"] = int(seed)
     with open(str(out / "truth.json"), "w") as fh:
