@@ -7,3 +7,6 @@ __pycache__/
 .pytest_cache/
 # figure booklets (regenerable from the runs: scripts/make_booklets.py)
 figures/
+# agent tooling (worktrees, local settings) and dated backup copies
+.claude/
+*.bak-*
