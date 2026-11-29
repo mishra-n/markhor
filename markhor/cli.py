@@ -11,6 +11,8 @@ from markhor.registry import STAGES
 # Command groups that live in their own modules. Each module defines
 # add_arguments(parser) and main(args) -> exit code.
 PLUGINS = [
+    ("batch", "markhor.batch", "many targets at once: batch run / batch status on target files or directories"),
+    ("demo", "markhor.demo", "write a synthetic galaxy with known answers (data, target files, truth.json)"),
     ("field", "markhor.fieldbuild", "per-field configs built from the survey data (field build/show)"),
     ("sample", "markhor.sample", "galaxy samples: list/status/init/run/table/validate/build-dwarfs"),
     ("fluxcal", "markhor.fluxcal", "MUSE flux calibration against point-source photometry (all MUSE fields)"),

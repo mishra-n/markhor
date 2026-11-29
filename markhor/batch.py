@@ -1,7 +1,12 @@
-"""``markhor sample run``: ``markhor run`` for many targets at once.
+"""``markhor batch run`` and ``markhor sample run``: ``markhor run`` for many targets at once.
+
+    markhor batch run targets/a.yaml targets/b.yaml -j 4       # target files
+    markhor batch run targets/ -j 4 --until sed_products       # every *.yaml under a directory
+    markhor batch run targets/ --dry-run                       # what would run
+    markhor batch status targets/                              # one line per target and stage
 
 Every target runs as its own ``python -m markhor run <target.yaml> ...`` child in a thread
-pool of ``--jobs`` workers (default: settings.yaml batch.jobs). Each child
+pool of ``--jobs`` workers (default: settings.yaml batch.jobs, else 1). Each child
 
 - gets OMP/MKL/OPENBLAS/NUMEXPR_NUM_THREADS=1, so N parallel bagpipes fits do not
   oversubscribe the cores, and its own MPLCONFIGDIR (<output_root>/<name>/.mplconfig);
@@ -36,6 +41,8 @@ FRESH_RE = re.compile(r"^  (\S+)\s+fresh, skipped")
 LOCKED_RE = re.compile(r"is locked by another markhor run")
 
 EXIT_INTERRUPTED = 130
+# What the progress lines and the log headers call the run (Job.title: the command that started it).
+TITLE = "markhor sample run"
 
 
 def _hms(seconds):
@@ -77,6 +84,8 @@ def child_env(settings, python, run_dir):
 
 class Job(object):
     """One target of a batch; its fields are updated by the worker thread as lines arrive."""
+
+    title = TITLE
 
     def __init__(self, system, name, cmd, env, cwd, log_path, error=None):
         self.system = system
@@ -167,8 +176,8 @@ def run_job(job, printer, cancel):
         return job
     job.log_path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(job.log_path), "w", buffering=1) as log:
-        log.write("# markhor sample run: {} ({})\n# started {}\n# cwd {}\n$ {}\n".format(
-            job.system, job.name, datetime.datetime.now().isoformat(timespec="seconds"),
+        log.write("# {}: {} ({})\n# started {}\n# cwd {}\n$ {}\n".format(
+            job.title, job.system, job.name, datetime.datetime.now().isoformat(timespec="seconds"),
             job.cwd, " ".join(job.cmd)))
         try:
             proc = subprocess.Popen(job.cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -216,11 +225,15 @@ def status_table(jobs):
     return "\n".join(lines)
 
 
+def _title(jobs):
+    return jobs[0].title if jobs else TITLE
+
+
 def summary_table(jobs, dry_run=False):
     ok = sum(1 for j in jobs if j.state == "ok")
     bad = [j for j in jobs if j.state != "ok"]
-    head = "markhor sample run: {} ok, {} failed{}".format(
-        ok, sum(1 for j in bad if j.state == "failed"),
+    head = "{}: {} ok, {} failed{}".format(
+        _title(jobs), ok, sum(1 for j in bad if j.state == "failed"),
         ", {} cancelled".format(sum(1 for j in bad if j.state == "cancelled"))
         if any(j.state == "cancelled" for j in bad) else "")
     lines = [head, "  {:<20} {:<9} {:<14} {:>8}  {}".format("system", "result", "failed stage", "elapsed", "log")]
@@ -259,8 +272,8 @@ def run_jobs(jobs, n_jobs, interval=300.0, out=None, dry_run=False):
     printer = Printer(out)
     cancel = threading.Event()
     n_jobs = max(1, int(n_jobs))
-    printer.write("markhor sample run: {} target(s), {} at a time{}".format(
-        len(jobs), n_jobs, " (dry run)" if dry_run else ""))
+    printer.write("{}: {} target(s), {} at a time{}".format(
+        _title(jobs), len(jobs), n_jobs, " (dry run)" if dry_run else ""))
     interrupted = False
     t_last = time.time()
     with ThreadPoolExecutor(max_workers=n_jobs) as pool:
@@ -278,7 +291,7 @@ def run_jobs(jobs, n_jobs, interval=300.0, out=None, dry_run=False):
         except KeyboardInterrupt:
             interrupted = True
             cancel.set()
-            printer.write("markhor sample run: interrupted -- stopping the running targets")
+            printer.write("{}: interrupted -- stopping the running targets".format(_title(jobs)))
             _terminate(jobs)
             wait(futures)
     for j in jobs:
@@ -288,6 +301,130 @@ def run_jobs(jobs, n_jobs, interval=300.0, out=None, dry_run=False):
     if interrupted:
         return EXIT_INTERRUPTED
     return 0 if all(j.state == "ok" for j in jobs) else 1
+
+
+def target_files(paths):
+    """The target files named by ``paths``: a file as it is, a directory as every *.yaml under it
+    (sorted, any depth). ValueError when a path does not exist or a directory holds none."""
+    out = []
+    for p in paths:
+        p = Path(os.path.expanduser(str(p)))
+        if p.is_dir():
+            found = sorted(q for q in p.rglob("*.yaml") if q.is_file())
+            if not found:
+                raise ValueError("no *.yaml target file under {}".format(p))
+            out += found
+        elif p.is_file():
+            out.append(p)
+        else:
+            raise ValueError("no such target file or directory: {}".format(p))
+    seen, unique = set(), []
+    for p in out:
+        key = str(p.resolve())
+        if key not in seen:
+            seen.add(key)
+            unique.append(p.resolve())
+    return unique
+
+
+def build_jobs_from_targets(targets, settings, cwd, python=None, stamp=None, **run_kwargs):
+    """One Job per target file (``markhor batch run``). The job's label is the target's name; two
+    files with the same target name would share a run directory, so the second is refused."""
+    from markhor.config import ConfigError, load_config
+    from markhor.layout import guard_write
+
+    python = python or settings.python_for("fitting")
+    stamp = stamp or datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    jobs, names = [], {}
+    for target in targets:
+        name, error = Path(target).stem, None
+        try:
+            name = load_config(target).name
+        except (ConfigError, OSError, ValueError) as exc:
+            error = "config error: {}".format(str(exc).replace("\n", " "))
+        if error is None and name in names:
+            error = "target name {!r} is also that of {}".format(name, names[name])
+        names.setdefault(name, target)
+        cmd = env = log_path = None
+        if error is None:
+            run_dir = guard_write(Path(settings.output_root) / name, settings)
+            log_path = guard_write(run_dir / "run_{}.log".format(stamp), settings)
+            cmd = child_command(python, target, **run_kwargs)
+            env = child_env(settings, python, run_dir)
+        job = Job(name, name, cmd, env, str(cwd), log_path, error=error)
+        job.title = "markhor batch run"
+        jobs.append(job)
+    return jobs
+
+
+def add_arguments(parser):
+    sub = parser.add_subparsers(dest="batch_cmd", metavar="{run,status}")
+    p = sub.add_parser("run", help="markhor run for every target given, in parallel")
+    p.add_argument("targets", nargs="+", metavar="TARGET",
+                   help="target files, or directories (every *.yaml under them)")
+    p.add_argument("--jobs", "-j", type=int, help="targets at a time (default: settings.yaml batch.jobs, else 1)")
+    p.add_argument("--stages", nargs="+", metavar="STAGE", help="only these stages")
+    p.add_argument("--with-deps", action="store_true", help="also run what --stages depends on")
+    p.add_argument("--from", dest="from_stage", metavar="STAGE", help="this stage and everything downstream")
+    p.add_argument("--until", metavar="STAGE", help="this stage and everything upstream")
+    p.add_argument("--force", action="store_true", help="rerun even if fresh")
+    p.add_argument("--dry-run", action="store_true", help="only report what would run")
+    p.add_argument("--keep-going", action="store_true", help="continue past failed stages")
+    p.add_argument("--interval", type=float, default=300.0, metavar="S",
+                   help="seconds between status tables (default %(default)s; 0: none)")
+    p = sub.add_parser("status", help="stage status of every target given")
+    p.add_argument("targets", nargs="+", metavar="TARGET")
+
+
+def status(targets, settings, out=print):
+    """One line per target: every stage's state (ok, stale: the reason, n/a, -: never run)."""
+    from markhor.config import ConfigError, load_config
+    from markhor.layout import Layout
+    from markhor.registry import STAGES
+    from markhor.runner import NOT_APPLICABLE, stage_state
+    out("  {:<24} {}".format("target", "  ".join("{:<12}".format(s) for s in STAGES)))
+    rc = 0
+    for target in targets:
+        try:
+            cfg = load_config(target)
+        except (ConfigError, OSError, ValueError) as exc:
+            out("  {:<24} config error: {}".format(Path(target).stem, str(exc).replace("\n", " ")[:200]))
+            rc = 1
+            continue
+        layout = Layout(cfg, settings)
+        cells = []
+        for name in STAGES:
+            manifest, fresh, reason, _ = stage_state(name, cfg, settings, layout)
+            if reason == NOT_APPLICABLE:
+                cells.append("n/a")
+            elif manifest is None:
+                cells.append("-")
+            elif fresh:
+                cells.append("ok")
+            else:
+                cells.append("FAILED" if manifest.get("status") == "failed" else "stale")
+        out("  {:<24} {}".format(cfg.name, "  ".join("{:<12}".format(c) for c in cells)))
+    return rc
+
+
+def main(args):
+    from markhor.config import load_settings
+    if not getattr(args, "batch_cmd", None):
+        print("usage: markhor batch {run,status} TARGET [TARGET ...]", file=sys.stderr)
+        return 2
+    settings = load_settings()
+    try:
+        targets = target_files(args.targets)
+    except ValueError as exc:
+        print("markhor batch: {}".format(exc), file=sys.stderr)
+        return 2
+    if args.batch_cmd == "status":
+        return status(targets, settings)
+    n_jobs = args.jobs or (settings.get("batch") or {}).get("jobs") or 1
+    jobs = build_jobs_from_targets(targets, settings, os.getcwd(), stages=args.stages,
+                                   with_deps=args.with_deps, from_stage=args.from_stage, until=args.until,
+                                   force=args.force, dry_run=args.dry_run, keep_going=args.keep_going)
+    return run_jobs(jobs, n_jobs, interval=args.interval, dry_run=args.dry_run)
 
 
 def build_jobs(rows, settings, root, python=None, stamp=None, **run_kwargs):
