@@ -66,6 +66,9 @@ def run(ctx):
         galaxy = sedfit.make_galaxy(settings, spectrum, photometry)
         np.random.seed(settings["seed"])
         fit = bagpipes.fit(galaxy, settings["fit_instructions"])
+        sampler = sedfit.fit_sampler()
+        if sampler != "multinest":
+            ctx.log.warning("MultiNest is not available: bagpipes samples with %s", sampler)
         with sedfit.seeded_multinest(settings["seed"]):
             fit.fit(verbose=False, n_live=settings["n_live"], sampler="multinest")
         seconds = time.time() - t0
@@ -78,6 +81,7 @@ def run(ctx):
     return {
         "n_live": settings["n_live"],
         "seed": settings["seed"],
+        "sampler": sampler,
         "n_samples": int(samples.shape[0]),
         "lnz": float(fit.results["lnz"]),
         "lnz_err": float(fit.results["lnz_err"]),

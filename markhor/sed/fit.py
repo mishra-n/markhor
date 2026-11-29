@@ -643,15 +643,34 @@ def seeded_multinest(seed):
     """Pass ``seed`` to the pymultinest.run call inside bagpipes' fit.fit().
 
     fit.fit() takes no seed and pymultinest.run defaults to seed=-1 (the system clock).
+    Without MultiNest bagpipes falls back to its nautilus sampler; the seed then goes to
+    nautilus's Sampler instead (see fit_sampler).
     """
     import bagpipes  # noqa: F401
     module = sys.modules["bagpipes.fitting.fit"]
-    pmn = module.pmn
-    module.pmn = types.SimpleNamespace(run=functools.partial(pmn.run, seed=int(seed)))
+    if fit_sampler() == "multinest":
+        name, old = "pmn", module.pmn
+        new = types.SimpleNamespace(run=functools.partial(old.run, seed=int(seed)))
+    else:
+        name, old = "Sampler", module.Sampler
+        new = functools.partial(old, seed=int(seed))
+    setattr(module, name, new)
     try:
         yield
     finally:
-        module.pmn = pmn
+        setattr(module, name, old)
+
+
+def fit_sampler():
+    """The sampler bagpipes will use for sampler="multinest": "multinest" when pymultinest and its
+    library load, else "nautilus" (bagpipes' own fallback)."""
+    import bagpipes  # noqa: F401
+    module = sys.modules["bagpipes.fitting.fit"]
+    if getattr(module, "multinest_available", hasattr(module, "pmn")):
+        return "multinest"
+    if not getattr(module, "nautilus_available", False):
+        raise RuntimeError("bagpipes found neither MultiNest (pymultinest) nor nautilus: install one")
+    return "nautilus"
 
 
 def line_patch(settings):
