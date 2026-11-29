@@ -74,12 +74,12 @@ class Context(object):
     @property
     def catalog(self):
         """Catalogue information for the target (field, QSO, A_lambda, IDs); cached. From the survey
-        catalogue (markhor.catalog) where that module is part of the distribution, else from the
-        target's own config (config_catalog_info)."""
+        catalogue (markhor.catalog) where that module is part of the distribution and the settings
+        name a catalogue, else from the target's own config (config_catalog_info)."""
         if self._catalog is None:
             from markhor import optional
             catalog = optional.maybe("markhor.catalog")
-            if catalog is not None:
+            if catalog is not None and catalog.survey_catalogs(self.cfg.target.field, self.settings).get("allspec"):
                 self._catalog = catalog.target_catalog_info(self.cfg, self.settings)
             else:
                 self._catalog = config_catalog_info(self.cfg)
