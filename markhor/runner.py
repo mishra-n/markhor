@@ -163,6 +163,7 @@ def run(target, stages=None, force=False, from_stage=None, until=None, with_deps
 
 def _run_stages(names, cfg, settings, layout, force, dry_run, keep_going):
     failed, blocked = [], set()
+    would_run = set()                # dry run: stages reported as running (their products would change)
     for name in names:
         spec = get_stage(name)
         if failed and not keep_going:
@@ -180,6 +181,12 @@ def _run_stages(names, cfg, settings, layout, force, dry_run, keep_going):
                 _record_not_applicable(name, cfg, layout)
             continue
         _, fresh, reason, code_changed = stage_state(name, cfg, settings, layout)
+        if dry_run and fresh and not force:
+            # nothing has run, so this stage still looks fresh; in a real run its inputs change as
+            # soon as a stage it depends on reruns
+            rerun = [d for d in spec.deps if d in would_run]
+            if rerun:
+                fresh, reason = False, "input changes: {} reruns".format(", ".join(rerun))
         if fresh and not force:
             note = " (stage code changed since; use --force to rerun)" if code_changed else ""
             print("  {:<13} fresh, skipped{}".format(name, note))
@@ -187,6 +194,7 @@ def _run_stages(names, cfg, settings, layout, force, dry_run, keep_going):
         why = "forced" if force else reason
         print("  {:<13} running [{} env] ({})".format(name, spec.env, why))
         if dry_run:
+            would_run.add(name)
             continue
         rc = _launch(name, cfg, settings, layout)
         if rc != 0:
@@ -200,10 +208,17 @@ def _record_not_applicable(name, cfg, layout):
     from an earlier configuration (e.g. a spectrum since withdrawn) would be read downstream."""
     from markhor.layout import PRODUCTS
     from markhor.manifest import write_manifest
+    removed = False
     for key in sorted(PRODUCTS[name]):
         p = layout.product(name, key, create_dir=False)
         if p.is_file():
             guard_write(p, layout).unlink()
+            removed = True
+    old = read_manifest(layout.manifest(name))
+    if (not removed and old and old.get("status") == NOT_APPLICABLE
+            and old.get("reason") == na_reason(name, cfg)
+            and str(old.get("config_file")) == str(cfg.source)):
+        return                       # already recorded: a rerun leaves the manifest and its time alone
     write_manifest(layout.manifest(name), {
         "stage": name, "target": cfg.name, "config_file": cfg.source, "status": NOT_APPLICABLE,
         "reason": na_reason(name, cfg), "started": now(),
@@ -251,6 +266,6 @@ def status(target):
             print("      error: {}".format(manifest.get("error")))
         if name == "phot_correct" and manifest and manifest.get("status") == "ok":
             pc = (manifest.get("summary") or {}).get("peg_check") or {}
-            if pc:
+            if pc and cfg.photometry.peg.reference is not None:
                 print("      peg check: {}".format(pc.get("verdict", pc)))
     return 0

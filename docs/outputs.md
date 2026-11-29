@@ -6,11 +6,11 @@ Everything a target produces is under `<output_root>/<target name>/`, one folder
 runs/mygalaxy/
   astrometry/    offsets.json  sources.csv  offsets.pdf
   photometry/    phot_raw.csv  phot_diagnostic.pdf
-  spectrum/      spectrum_1d.fits  noise.npz  contamination.pdf  (slit_spectrum.pdf)
+  spectrum/      spectrum_1d.fits  contamination.pdf  contamination_masks.pdf  (noise.npz)  (slit_spectrum.pdf)
   linefit/       chain.npz  ews.csv  linefit_summary.json  linefit.pdf  corner.pdf
   phot_correct/  phot_bagpipes.csv  peg_check.json
   sed_fit/       fit_settings.json  pipes/posterior/mygalaxy.h5  sed_fit.pdf
-  sed_products/  sed_summary.json  sed_posteriors.npz  sed_panel.npz  calib_samples.npz  stellar_absorption.npz
+  sed_products/  sed_summary.json  sed_posteriors.npz  sed_panel.npz  calib_samples.npz  stellar_absorption.npz  (slit_calib.pdf)
   calib_lines/   line_fluxes.csv  line_posteriors.npz
   sfr/           sfr.json  sfr_draws.npz
   ism/           ism.json  ism_draws.npz  ism_diagnostics.pdf
@@ -23,6 +23,14 @@ Every stage folder also has:
   used, a fingerprint of every input, the outputs, the run time, and a short `summary` of the
   result. This is what decides whether the stage is fresh.
 - **`stage.log`**: what the stage printed.
+
+Files in brackets are written only in some cases: `noise.npz` when a cube spectrum's errors come
+from empty apertures, `slit_spectrum.pdf` and `slit_calib.pdf` for a 1-D spectrum. A stage that does
+not apply to a target (for example `astrometry` for a photometry table) has only a manifest, with
+status `n/a`.
+
+Manifests and `fit_settings.json` record the machine's name, the Python interpreter and absolute
+paths, so that a result can be traced. Keep that in mind before you share a run directory.
 
 Small text files (`.json`, `.csv`) hold the results you will usually read. The `.npz` and `.h5`
 files hold the full sample arrays behind them.

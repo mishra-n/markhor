@@ -29,7 +29,8 @@ bands:
 ```
 
 A path may be absolute, relative to `paths.data_dir`, or `markhor:<path>` for a file in your clone
-of markhor (for example `markhor:filters/decam_g.txt`).
+of markhor (for example `markhor:filters/decam_g.txt`). `paths.data_dir` itself may be absolute or
+relative to the folder that holds the target file.
 
 ## Filter curves
 

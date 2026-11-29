@@ -29,6 +29,11 @@ first band). Sources are detected in one band, their centroids measured in every
 band's offset is the clipped median of the per-source differences. The photometry and the figure
 then place the segment and the stamps with the corrected WCS.
 
+The error of an offset comes from the scatter of the per-source differences (`dra_err`,
+`ddec_err`, with `n_sources`). With fewer than about ten sources that scatter is itself poorly
+known and the error can come out far too small; judge such an offset by `n_sources` and by
+`offsets.pdf`, not by its error.
+
 With `astrometry.include_muse: true` (the default) the cube's white-light image is measured too.
 That needs several sources inside the cube's footprint; for a small cube set
 `include_muse: false` and `region: all`.

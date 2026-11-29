@@ -31,6 +31,7 @@ lines:
   file by repeating its `key`, add a band with a new key, or remove one with
   `{key: g, drop: true}`.
 - **Paths** are absolute, relative to `paths.data_dir`, or `markhor:<path>` for a file in the clone.
+  `paths.data_dir` is absolute or relative to the target file's folder.
 
 ## What decides whether a stage reruns
 
@@ -84,7 +85,7 @@ See [inputs.md](inputs.md) for the formats.
 | Option | Default | Meaning |
 |---|---|---|
 | `bagpipes.fit_instructions` | exponential star-formation history, Calzetti dust | passed to bagpipes; this is where the model and its priors are set |
-| `bagpipes.photometry` | `mag` | `flux` fits signed fluxes, so non-detections can enter. Use `flux`. |
+| `bagpipes.photometry` | `mag` | `flux` fits signed fluxes, so non-detections can enter. Set `flux` in new target files (the demo and the examples do); `mag` remains the default so that older target files keep their results. |
 | `bagpipes.use_spectrum` | `true` | fit the cube spectrum with the photometry; must be `false` for a 1-D spectrum |
 | `bagpipes.wave_range` | all valid pixels | the part of the spectrum that is fitted, vacuum Å |
 | `bagpipes.phot_err_floor` | `0.0` | fractional error added in quadrature to every band |

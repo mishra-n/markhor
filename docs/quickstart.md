@@ -144,8 +144,8 @@ bagpipes:
 ```
 
 under the existing `bagpipes:` block (keep its other lines), and run with `--dry-run`. markhor
-reports that `sed_fit` and the stages after it are stale, and that the photometry and the line fit
-are not.
+reports that `sed_fit` would run again because its configuration changed, that the stages after it
+would follow because their input changes, and that the photometry and the line fit stay fresh.
 
 ## Next
 

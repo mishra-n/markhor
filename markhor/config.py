@@ -517,6 +517,10 @@ def load_config(path):
     data_dir = data["paths"].get("data_dir")
     if data_dir:
         data_dir = os.path.expanduser(str(data_dir))
+        if not os.path.isabs(data_dir):
+            # relative to the target file's folder: the stages run in their own folders, so a path
+            # relative to the caller's working directory would not be found there
+            data_dir = str((path.parent / data_dir).resolve())
         data["paths"]["data_dir"] = data_dir
         for dotted in PATH_FIELDS:
             _set_dotted(data, dotted, resolve_path(_get_dotted(data, dotted), data_dir))
@@ -713,9 +717,13 @@ def default_settings():
 def load_settings(path=None):
     """The machine settings: ``path``, else the active settings file (active_settings_path). Without
     an explicit path, without $MARKHOR_SETTINGS and without a file, the built-in defaults."""
-    if path is None and not os.environ.get("MARKHOR_SETTINGS") and not Path(SETTINGS_PATH).is_file():
-        return Settings(default_settings(), None)
-    path = Path(path or SETTINGS_PATH).resolve()
+    if path is None:
+        # $MARKHOR_SETTINGS as it is now (it may have been set after this module was imported)
+        named = os.environ.get("MARKHOR_SETTINGS")
+        path = named or SETTINGS_PATH
+        if not named and not Path(path).is_file():
+            return Settings(default_settings(), None)
+    path = Path(path).resolve()
     data = _load_yaml(path)
     data.setdefault("envs", {})            # no envs: every stage under the current interpreter
     if "output_root" not in data:

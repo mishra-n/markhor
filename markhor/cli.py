@@ -67,6 +67,16 @@ def main(argv=None):
     if getattr(args, "_plugin_error", None):
         print(args._plugin_error, file=sys.stderr)
         return 2
+    from markhor.config import ConfigError
+    try:
+        return _dispatch(ap, args)
+    except ConfigError as exc:
+        # the message names the file and the key: a traceback adds nothing for the user
+        print("markhor: {}".format(exc), file=sys.stderr)
+        return 2
+
+
+def _dispatch(ap, args):
     if getattr(args, "_plugin_main", None):
         return args._plugin_main(args)
     if args.cmd == "run":
