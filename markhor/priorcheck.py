@@ -17,6 +17,9 @@ A side is open when any of these holds (the samples must be joint posterior draw
 
   edge mass       more than 5% of the posterior lies within an edge window of the bound. The window
                   is 10% of the prior box, or one posterior standard deviation if that is narrower.
+  edge density    the posterior's density in that window is more than a quarter of its peak density
+                  (both in the variable the prior is flat in): the posterior has not fallen off by
+                  the time it reaches the bound.
   own bound       dropping the samples in that window (the posterior as it would be with the bound
                   one window tighter) moves the 5% or 95% point on that side by more than a quarter
                   of the posterior's standard deviation.
@@ -54,6 +57,8 @@ import numpy as np
 
 EDGE_FRACTION = 0.10      # edge window, as a fraction of the box
 OPEN_MASS = 0.05          # a side is open when more than this share of the posterior is in its window
+OPEN_DENSITY = 0.25       # ... or when its density in the window exceeds this fraction of its peak density
+DENSITY_BINS = 20         # bins across the box for the peak density (more when the posterior is narrow)
 SHAPED_RATIO = 0.5        # prior_shaped above this width ratio
 SHIFT_SD = 0.25           # a side is open when tightening a bound moves its 5% / 95% point by more [sd]
 LIMIT_SHIFT_SD = 0.125    # a limit is the prior's when tightening its open bound moves it by more [sd]
@@ -106,11 +111,22 @@ def _own(x, prior):
         width_ratio = float((u84 - u16) / (0.68 * box))
     sd = max(_spread(x), 1e-300)
     q05, q95 = np.percentile(x, [5, 95])
+    # the peak density across the box, in the variable the prior is flat in (bins fine enough for a
+    # narrow posterior, coarse enough to hold ~50 samples each)
+    unit = np.clip((u - a) / box, 0.0, 1.0)
+    bins = int(np.clip(np.ceil(1.0 / max(min(1.0 / DENSITY_BINS, 0.25 * float(u84 - u16) / box), 1e-6)),
+                       DENSITY_BINS, 400))
+    bins = max(DENSITY_BINS, min(bins, unit.size // 50))
+    peak = float(np.histogram(unit, bins=bins, range=(0.0, 1.0), density=True)[0].max())
     out = {"width_ratio": float(width_ratio), "mass_lo": float(np.mean(in_lo)), "mass_hi": float(np.mean(in_hi)),
            "in_lo": in_lo, "in_hi": in_hi, "sd": sd, "why_lo": [], "why_hi": []}
     for side, cut, mass, q, pct in (("lo", in_lo, out["mass_lo"], q05, 5), ("hi", in_hi, out["mass_hi"], q95, 95)):
+        density = mass / (window / box) / peak if peak > 0 else 0.0
+        out["density_" + side] = float(density)
         if mass > OPEN_MASS:
             out["why_" + side].append("{:.0f}% of the posterior is next to the bound".format(100 * mass))
+        elif density > OPEN_DENSITY:
+            out["why_" + side].append("its density next to the bound is {:.0f}% of its peak".format(100 * density))
         if cut.any() and (~cut).sum() >= MIN_KEPT:
             shift = (np.percentile(x[~cut], pct) - q) / sd
             if abs(shift) > SHIFT_SD:
@@ -172,6 +188,7 @@ def _finish(x, prior, own, held_lo, held_hi):
     else:
         out.update([("derived", False), ("width_ratio", own["width_ratio"]),
                     ("mass_lo", own["mass_lo"]), ("mass_hi", own["mass_hi"]),
+                    ("density_lo", own["density_lo"]), ("density_hi", own["density_hi"]),
                     # the side is open only because the posterior reaches its own physical bound
                     ("at_physical_lo", bool(prior["physical_lo"] and own["why_lo"] and not held_lo)),
                     ("at_physical_hi", bool(prior["physical_hi"] and own["why_hi"] and not held_hi)),
@@ -193,8 +210,9 @@ def _clean(samples):
 def classify(samples, lo, hi, log=False, physical_lo=False, physical_hi=False, gaussian=None):
     """The kind of ONE parameter from its posterior ``samples`` and its prior on [lo, hi] (see
     make_prior). Returns a dict: kind, open_lo / open_hi with the reasons (why_lo, why_hi),
-    width_ratio, mass_lo, mass_hi (the posterior shares in the two edge windows), at_physical_lo /
-    at_physical_hi, and p05, p16, p50, p84, p95. The other parameters of the fit are not looked at:
+    width_ratio, mass_lo, mass_hi (the posterior shares in the two edge windows), density_lo,
+    density_hi (its density there over its peak density), at_physical_lo / at_physical_hi, and p05,
+    p16, p50, p84, p95. The other parameters of the fit are not looked at:
     use ``check`` (or ``sed_check``) for a whole fit."""
     prior = make_prior(lo, hi, log, physical_lo, physical_hi, gaussian)
     x = _clean(samples)

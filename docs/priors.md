@@ -77,6 +77,8 @@ may be quoted, and what closes each side. A side is open when any of these holds
 
 - **Edge mass.** More than 5% of the posterior lies within an edge window of the bound (10% of
   the range, or the posterior's own 1σ width if that is narrower).
+- **Edge density.** The posterior's density in that window is more than a quarter of its peak
+  density: it has not fallen off by the time it reaches the bound.
 - **Its own bound.** Dropping the samples in that window, which is the posterior as it would be
   with the bound one window tighter, moves the 5% or 95% point on that side by more than a
   quarter of the posterior's standard deviation.
