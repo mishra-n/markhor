@@ -228,7 +228,8 @@ def _gauss(dx, dy, x0, y0, sigma):
 
 
 def star_field():
-    """[(east, north, AB mag)] of the field stars: fixed, away from the galaxy and from each other."""
+    """[(east, north, g-band AB mag)] of the field stars: fixed, away from the galaxy and from each
+    other. In the other bands they have the galaxy's colours (``write_images``)."""
     rng = np.random.RandomState(20261128)
     half = 0.5 * IMAGE_SCALE * IMAGE_N - 3.0
     stars = []
@@ -246,13 +247,19 @@ def write_images(data_dir, fnu, rng):
     from astropy.io import fits
     stars = star_field()
     noise = {}
+    first = next(iter(BANDS))
+    counts_first = fnu[first] * 10.0 ** (-0.4 * BANDS[first]) * 10.0 ** (0.4 * (IMAGE_ZP - 23.9))
     for band, a_lambda in BANDS.items():
         h = _tan_header(IMAGE_SCALE, IMAGE_N)
         dx, dy = _offsets_arcsec(h, (IMAGE_N, IMAGE_N))
         counts = fnu[band] * 10.0 ** (-0.4 * a_lambda) * 10.0 ** (0.4 * (IMAGE_ZP - 23.9))
         img = counts * _gauss(dx, dy, 0.0, 0.0, GALAXY_SIGMA)
+        # the stars have the galaxy's colours, and the noise follows the galaxy's counts: a star is
+        # as bright against the noise in every band, so every band measures its offset from the
+        # same stars
+        colour = counts / counts_first
         for x, y, mag in stars:
-            img += 10.0 ** (-0.4 * (mag - IMAGE_ZP)) * _gauss(dx, dy, x, y, STAR_SIGMA)
+            img += colour * 10.0 ** (-0.4 * (mag - IMAGE_ZP)) * _gauss(dx, dy, x, y, STAR_SIGMA)
         n_seg = math.pi * (SEGMENT_RADIUS / IMAGE_SCALE) ** 2
         noise[band] = counts * PHOT_FRAC_ERR / math.sqrt(n_seg)
         img = img + IMAGE_SKY + rng.normal(0.0, noise[band], img.shape)
