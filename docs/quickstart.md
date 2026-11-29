@@ -65,10 +65,10 @@ markhor status demo/demo_table.yaml
 ```
 markhor: target demo_table (runs/demo_table)
   stage         status   finished              seconds  freshness
-  astrometry    n/a                                0.0  n/a
-  photometry    ok       2026-11-29T00:46:01       0.4  fresh
-  spectrum      ok       2026-11-29T00:46:03       2.2  fresh
-  linefit       ok       2026-11-29T00:47:52     108.6  fresh
+  astrometry    n/a      2026-11-29T02:18:00       0.0  n/a
+  photometry    ok       2026-11-29T02:18:02       1.4  fresh
+  spectrum      ok       2026-11-29T02:18:06       3.3  fresh
+  linefit       ok       2026-11-29T02:20:56     169.7  fresh
   ...
 ```
 
@@ -101,19 +101,54 @@ markhor demo --compare demo
 
 This prints each recovered quantity next to the value that went in:
 
-<!-- COMPARE_BLOCK: pasted from the final demo run -->
+```
+== demo_table (runs/demo_table)
+quantity                                  truth        p16        p50        p84  kind           what may be quoted
+f_nu(g) [uJy]                             1.846      1.811      1.867      1.922  measured       1.867 +0.055 -0.055
+f_nu(r) [uJy]                             4.017      3.873      3.993      4.114  measured       3.99 +0.12 -0.12
+f_nu(i) [uJy]                             5.024      5.043      5.194      5.344  measured       5.19 +0.15 -0.15
+f_nu(z) [uJy]                             5.972      5.457      5.637      5.816  measured       5.64 +0.18 -0.18
+dust:Av                                     0.4     0.1515     0.4463     0.9993  upper          < 1.34 (95%); cannot be below 0
+exponential:age                               3       1.18      2.906      5.105  lower          > 0.59 (5%); cannot be above 10.05
+exponential:massformed                      9.3      9.131      9.275      9.404  measured       9.27 +0.13 -0.14
+exponential:metallicity                     0.4     0.1309     0.3546     0.7366  upper          < 0.98 (95%)
+exponential:tau                               2      1.565      3.014      4.303  lower          > 1.04 (5%)
+log M* [Msun]                             9.046      8.924      9.023      9.122  measured       9.02 +0.10 -0.10, given the model and its boxes
+log SFR (SED, 100 Myr) [Msun/yr]        -0.5303    -0.7412    -0.4834   -0.04331  measured       -0.48 +0.44 -0.26, given the model and its boxes
+F(OII_3727) [1e-17 erg/s/cm2]             4.523      4.585      4.759      4.953  measured       4.76 +0.19 -0.17
+F(OII_3729) [1e-17 erg/s/cm2]             5.882        5.9      6.119      6.359  measured       6.12 +0.24 -0.22
+F(Hbeta) [1e-17 erg/s/cm2]                4.382      4.275      4.421      4.565  measured       4.42 +0.14 -0.15
+F(OIII_5008) [1e-17 erg/s/cm2]            15.84      15.18      15.52      15.86  measured       15.52 +0.34 -0.35
+F(Halpha) [1e-17 erg/s/cm2]               14.07      13.38      13.72      14.07  measured       13.72 +0.35 -0.34
+F(NII_6585) [1e-17 erg/s/cm2]             1.047      1.031      1.102      1.172  measured       1.102 +0.070 -0.071
+log SFR (Halpha) [Msun/yr]              -0.5303    -0.6241    -0.5798    -0.5349  range          -0.69 to -0.51 (no dust, 5%, to with dust, 95%)
+A_V (gas, Balmer decrement) [mag]           0.4     0.1656     0.2827     0.4029  upper          < 0.48 (95%); cannot be below 0
+12 + log(O/H)                              8.35      8.315      8.354      8.393  measured       8.35 +0.04 -0.04
+```
 
-Read the `kind` column before the numbers:
+Your numbers should be close to these. Small differences come from the versions of the fitting
+packages and from which sampler bagpipes uses.
+
+Read the `kind` column before the numbers. The last column is what the result supports saying:
 
 - `measured` means the data pinned the value down on both sides. Only these get a ± error.
-- `upper` and `lower` are limits. The data rule out one side only.
-- `prior_shaped` and `unconstrained` mean the fit gave back the range it was allowed to explore.
-  The number printed is not a measurement, and markhor does not quote it as one.
+- `upper` and `lower` are limits: the data rule out one side only. Here the stellar dust and the
+  stellar metallicity are upper limits, and the age and the star-formation timescale are lower
+  limits. "Cannot be below 0" and "cannot be above 10.05" name a physical bound: dust cannot be
+  negative, and no star is older than the universe was at this redshift (10.05 Gyr).
+- `range` appears for the line star-formation rate. The dust in the gas is itself only an upper
+  limit, so the rate lies between its value with no dust correction and its value with the full one.
+- `upper_prior`, `lower_prior`, `prior_shaped` and `unconstrained` (none in this table) mean the
+  fit gave back the range it was allowed to explore. markhor prints no value for them.
 
 Four broadband fluxes cannot pin down a stellar age, a star-formation timescale, a stellar
-metallicity and a dust attenuation all at once, so several of those come out as limits or as not
-measured. The stellar mass, the line fluxes, the line-based star-formation rate and the oxygen
-abundance are measured. This is the normal outcome for a real galaxy with a few bands too.
+metallicity and a dust attenuation all at once, so those come out as limits. The band fluxes, the
+mass formed, the line fluxes and the oxygen abundance are measured. Every measured value is within
+two standard errors of the truth, and every limit and range contains it.
+
+The stellar mass and the SED star-formation rate are computed from several parameters. "Given the
+model and its boxes" is a reminder that they can shift a little if the allowed ranges of those
+parameters change. This is the normal outcome for a real galaxy with a few bands too.
 [priors.md](priors.md) explains how the kinds are decided and how to check your own fits.
 
 ## 6. The other route: images and a cube
