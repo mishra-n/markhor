@@ -192,7 +192,7 @@ def _run_stages(names, cfg, settings, layout, force, dry_run, keep_going):
             print("  {:<13} fresh, skipped{}".format(name, note))
             continue
         why = "forced" if force else reason
-        print("  {:<13} running [{} env] ({})".format(name, spec.env, why))
+        print("  {:<13} {} [{} env] ({})".format(name, "would run" if dry_run else "running", spec.env, why))
         if dry_run:
             would_run.add(name)
             continue

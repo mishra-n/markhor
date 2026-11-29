@@ -34,7 +34,7 @@ from pathlib import Path
 THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 
 # markhor.runner output (two leading spaces; stage output is indented by four)
-RUNNING_RE = re.compile(r"^  (\S+)\s+running \[")
+RUNNING_RE = re.compile(r"^  (\S+)\s+(?:running|would run) \[")
 DONE_RE = re.compile(r"^  (\S+)\s+done in (\d+) s \(exit (-?\d+)\)")
 FAILED_RE = re.compile(r"^  (\S+)\s+FAILED \(exit (-?\d+)\)")
 FRESH_RE = re.compile(r"^  (\S+)\s+fresh, skipped")
