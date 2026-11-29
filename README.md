@@ -8,7 +8,7 @@ SED fit, a line-based star-formation rate, and a gas-phase metallicity.
 
 ## Status
 
-Status: pre-release (0.x). Interfaces can change between versions.
+markhor is pre-release software (version 0.x). Interfaces may change between versions.
 
 ## What it does
 
@@ -103,7 +103,7 @@ demo runs exist (the cube route takes about half an hour, once):
 - [Batch runs](docs/batch.md): running many galaxies
 - [Development](docs/development.md): tests, code layout, adding a stage
 
-## Using it with Claude or other agents
+## Using markhor with AI coding agents
 
 The repository includes files for AI coding agents: [AGENTS.md](AGENTS.md) (repository map,
 commands and the conventions an agent must follow; [CLAUDE.md](CLAUDE.md) imports it for Claude
@@ -117,8 +117,8 @@ mkdir -p ~/.claude/skills
 ln -s "$PWD/skills/markhor-run" "$PWD/skills/markhor-products" "$PWD/skills/markhor-debug" ~/.claude/skills/
 ```
 
-None of these files is needed to use markhor: the documentation, tutorials and command line are
-self-contained.
+These files are optional. The documentation, tutorials and command line are complete without
+them.
 
 ## Citation
 
