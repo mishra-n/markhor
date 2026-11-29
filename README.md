@@ -1,3 +1,5 @@
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/markhor_lockup_horizontal_dark_transparent.svg"><img alt="markhor" src="docs/markhor_lockup_horizontal_light_transparent.svg" width="420"></picture></p>
+
 # markhor
 
 A pipeline that takes one galaxy from data to physical properties: photometry, emission-line
