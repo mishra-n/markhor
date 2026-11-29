@@ -21,7 +21,11 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator
 
 from markhor.plots.cutouts import draw_multiband_cutouts
-from markhor.plots.environment import draw_environment_panel, draw_environment_size_key
+from markhor import optional
+# The environment panel belongs to the environment stage, which is not in every distribution.
+_environment = optional.maybe("markhor.plots.environment")
+draw_environment_panel = getattr(_environment, "draw_environment_panel", None)
+draw_environment_size_key = getattr(_environment, "draw_environment_size_key", None)
 from markhor.plots.lines_panel import draw_emission_line_panels
 from markhor.plots.sed import auto_xlim, band_colors, draw_filter_panel, draw_sed_panel
 from markhor.plots.sfms import auto_logm_range, draw_ism_annotation, draw_sfms_panel
@@ -154,11 +158,12 @@ def _stamp_cells(fig, n_stamps, page_h):
     return cells
 
 
-def build_layout(fig, n_stamps=6, n_lines=5, note_h=0.0):
+def build_layout(fig, n_stamps=6, n_lines=5, note_h=0.0, with_env=True):
     """GridSpecs for (stamps, filter+SED, environment, colorbar, lines, SFMS); ``note_h`` inches
     at the top of the line row are left for a note (SummaryData.line_note). The stamps are a
     GridSpec (one row) or a list of SubplotSpecs (two rows); ``fig`` must be
-    ``page_height(n_stamps)`` tall."""
+    ``page_height(n_stamps)`` tall. Without the environment panel (``with_env`` false) the
+    filter+SED block takes the full width and the environment and colorbar entries are None."""
     left = _fr_x(L_MARGIN)
     page_h = page_height(n_stamps)
 
@@ -179,7 +184,7 @@ def build_layout(fig, n_stamps=6, n_lines=5, note_h=0.0):
     env_right_in = FINAL_W - R_MARGIN - CBAR_ROOM
     env_left_in = env_right_in - env_h_in
     col_left = _fr_x(env_left_in)
-    left_block_right = _fr_x(env_left_in - COL_GAP)
+    left_block_right = _fr_x(env_left_in - COL_GAP) if with_env else 1.0 - _fr_x(R_MARGIN)
 
     gs_cut = _stamp_cells(fig, n_stamps, page_h)
     gs_sed = fig.add_gridspec(
@@ -194,6 +199,8 @@ def build_layout(fig, n_stamps=6, n_lines=5, note_h=0.0):
     gs_sfms = fig.add_gridspec(
         1, 1, left=_fr_x(SFMS_LEFT), right=1.0 - _fr_x(R_MARGIN),
         top=_fr_y(y_line_top), bottom=_fr_y(y_line_bot))
+    if not with_env:
+        return gs_cut, gs_sed, None, None, gs_line, gs_sfms
     gs_env = fig.add_gridspec(
         1, 1, left=col_left, right=_fr_x(env_right_in),
         top=_fr_y(y_trans_top), bottom=_fr_y(y_sed_bot))
@@ -213,7 +220,7 @@ class SummaryData(object):
     sed_panel       sed_products/sed_panel.npz as a dict
     filter_curves   markhor.plots.sed.filter_curves(...) in the fit's filter order
     line_panels     markhor.plots.lines_panel.compute_emission_line_panel_data(...)
-    environment     environment/environment.npz as a dict
+    environment     environment/environment.npz as a dict, or None (no environment panel)
     sfr             sfr/sfr.json as a dict
     options         figure_options(cfg)
     ism             ism/ism.json as a dict, or None (no ISM annotation)
@@ -357,21 +364,24 @@ def render_summary(data, out_path, usetex=True, dpi=300):
         fig = plt.figure(figsize=(FIG_W, page_height(len(data.stamps)) * SCALE))
         try:
             note = getattr(data, "line_note", None)
+            with_env = data.environment is not None
             gs_cut, gs_sed, gs_env, gs_cb, gs_line, gs_sfms = build_layout(
                 fig, n_stamps=len(data.stamps), n_lines=len(data.line_panels),
-                note_h=NOTE_H if (note and data.line_panels) else 0.0)
+                note_h=NOTE_H if (note and data.line_panels) else 0.0, with_env=with_env)
             add_cutouts(fig, gs_cut, data)
             add_sed_and_filters(fig, gs_sed, data)
-            ax_env, _ = add_environment(fig, gs_env, gs_cb, data)
+            if with_env:
+                ax_env, _ = add_environment(fig, gs_env, gs_cb, data)
             add_emission_lines(fig, gs_line, data)
             if note:
                 add_line_note(fig, data, note)
             add_sfms(fig, gs_sfms, data)
             # The size key is laid out in data coordinates against the panel's final
             # geometry, so it has to come after every axes is positioned.
-            draw_environment_size_key(ax_env, half_width_kpc=data.options["env_half_width_kpc"],
-                                      key_fs=pt(11 * R_ENV), ms_scale=area(R_ENV ** 2),
-                                      lw_scale=pt(R_ENV))
+            if with_env:
+                draw_environment_size_key(ax_env, half_width_kpc=data.options["env_half_width_kpc"],
+                                          key_fs=pt(11 * R_ENV), ms_scale=area(R_ENV ** 2),
+                                          lw_scale=pt(R_ENV))
             fig.savefig(str(out_path), dpi=dpi)
         finally:
             plt.close(fig)

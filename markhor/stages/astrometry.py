@@ -133,7 +133,8 @@ def run(ctx):
     ref = cfg.astrometry_reference
     det = detect_band(cfg)
     ov = overrides(cfg)
-    keys = cfg.band_keys + ([MUSE] if acfg.include_muse else [])
+    include_muse = bool(acfg.include_muse and cfg.muse.cube)      # no cube (slit / photometry only): no MUSE image
+    keys = cfg.band_keys + ([MUSE] if include_muse else [])
 
     measured, info = {}, {}
     n_muse_invalid = None
@@ -142,13 +143,18 @@ def run(ctx):
         for b in cfg.bands_list:
             data, _, wcs = load_image(b.image, b.hdu)
             images[b.key] = (data, wcs)
-        if acfg.include_muse:
+        if include_muse:
             ctx.log.info("MUSE white light from %s", cfg.muse.cube)
             data, wcs, n_muse_invalid = muse_image(cfg, log=ctx.log)
             images[MUSE] = (data, wcs)
         cat = ctx.catalog
-        ctx.log.info("reference %s, detection on %s; QSO at (%.6f, %.6f) from the %s",
-                     ref, det, cat["qso_ra"], cat["qso_dec"], cat["qso_source"])
+        has_qso = cat["qso_ra"] is not None and cat["qso_dec"] is not None
+        if has_qso:
+            ctx.log.info("reference %s, detection on %s; QSO at (%.6f, %.6f) from the %s",
+                         ref, det, cat["qso_ra"], cat["qso_dec"], cat["qso_source"])
+        else:
+            ctx.log.info("reference %s, detection on %s; no quasar position (target.qso): no exclusion",
+                         ref, det)
         region, vmasks = None, {}
         if MUSE in images:
             foot = np.isfinite(images[MUSE][0]) & (images[MUSE][0] != 0)
@@ -160,7 +166,7 @@ def run(ctx):
         drift = {k: float(acfg.max_drift_arcsec) for k in images}
         drift[det] = float(acfg.max_drift_detect_arcsec)
         sources, measured, info = A.measure_offsets(
-            images, det, ref, qso=(cat["qso_ra"], cat["qso_dec"]),
+            images, det, ref, qso=(cat["qso_ra"], cat["qso_dec"]) if has_qso else None,
             detect_nsigma=acfg.detect_nsigma, detect_npix=acfg.detect_npix,
             snr_min=acfg.snr_min, exclude_qso_arcsec=acfg.exclude_qso_arcsec,
             min_separation_arcsec=acfg.min_separation_arcsec,
@@ -294,10 +300,11 @@ def _plot_offsets(path, sources, measured, ref, det, ov, info, cfg, catalog, use
             used_any |= np.asarray(sources["used_" + k], dtype=bool)
         ax.scatter(sx, sy, s=4, c="0.75", lw=0, label="candidates")
         ax.scatter(sx[used_any], sy[used_any], s=6, c="k", lw=0, label="used")
-        qx = (catalog["qso_ra"] - ra0) * cosd * 60.0
-        qy = (catalog["qso_dec"] - dec0) * 60.0
-        ax.add_patch(plt.Circle((qx, qy), cfg.astrometry.exclude_qso_arcsec / 60.0, fill=False,
-                                ls="--", color="C3"))
+        if catalog["qso_ra"] is not None and catalog["qso_dec"] is not None:
+            qx = (catalog["qso_ra"] - ra0) * cosd * 60.0
+            qy = (catalog["qso_dec"] - dec0) * 60.0
+            ax.add_patch(plt.Circle((qx, qy), cfg.astrometry.exclude_qso_arcsec / 60.0, fill=False,
+                                    ls="--", color="C3"))
         ax.plot(0, 0, marker="*", color="C1", ms=12, ls="none", label="target")
         ax.set_aspect("equal", adjustable="datalim")
         ax.invert_xaxis()

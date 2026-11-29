@@ -110,7 +110,8 @@ def psf_used(cfg, settings, key, row):
     """(path, stretch, label) of the band PSF the photometry used for this band: the per-target
     npz when phot_raw.csv's fwd_note says so, else the field's; stretch from its 'band PSF
     stretched xW' note (1 without)."""
-    from markhor import bandpsf
+    from markhor import optional
+    bandpsf = optional.require("markhor.bandpsf", "a band's aperture_ee_arcsec")
     note = str(row.get("fwd_note", "") if hasattr(row, "get") else "")
     if note == "nan":
         note = ""

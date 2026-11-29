@@ -73,11 +73,34 @@ class Context(object):
 
     @property
     def catalog(self):
-        """CUBS_allspec information for the target (field, QSO, A_lambda, IDs); cached."""
+        """Catalogue information for the target (field, QSO, A_lambda, IDs); cached. From the survey
+        catalogue (markhor.catalog) where that module is part of the distribution, else from the
+        target's own config (config_catalog_info)."""
         if self._catalog is None:
-            from markhor.catalog import target_catalog_info
-            self._catalog = target_catalog_info(self.cfg, self.settings)
+            from markhor import optional
+            catalog = optional.maybe("markhor.catalog")
+            if catalog is not None:
+                self._catalog = catalog.target_catalog_info(self.cfg, self.settings)
+            else:
+                self._catalog = config_catalog_info(self.cfg)
         return self._catalog
+
+
+def config_catalog_info(cfg):
+    """The keys of markhor.catalog.target_catalog_info filled from the config alone: the field and
+    the quasar position are the target's own (``target.field``, ``target.qso``; None when not given),
+    and there is no catalogue extinction, so every band needs its ``a_lambda``."""
+    qso = cfg.target.qso
+    return {
+        "catalog": None, "row": None, "sep_arcsec": None,
+        "field": cfg.target.field, "id": None, "id_muse": None, "id_imacs": None,
+        "instrument": None, "redshift": None,
+        "qso_ra": None if qso is None else float(qso["ra"]),
+        "qso_dec": None if qso is None else float(qso["dec"]),
+        "a_lambda": {},
+        "qso_source": None if qso is None else "config",
+        "field_source": "config" if cfg.target.field else None,
+    }
 
 
 def _make_logger(stage):

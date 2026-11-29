@@ -39,7 +39,24 @@ PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 MARKHOR_ROOT = (Path(os.environ["MARKHOR_ROOT"]).resolve() if os.environ.get("MARKHOR_ROOT")
                 else PACKAGE_ROOT)
 DEFAULTS_PATH = Path(__file__).resolve().parent / "defaults.yaml"
-SETTINGS_PATH = Path(os.environ.get("MARKHOR_SETTINGS", str(MARKHOR_ROOT / "settings.yaml")))
+# A user-level settings file, read when the repository root has none.
+USER_SETTINGS = Path(os.path.expanduser("~/.config/markhor/settings.yaml"))
+
+
+def active_settings_path():
+    """The machine settings file in use: $MARKHOR_SETTINGS when set; else settings.yaml of the
+    repository root; else, when the repository has none, ~/.config/markhor/settings.yaml if it
+    exists. The path returned may not exist (load_settings then uses the built-in defaults, unless
+    the path was given explicitly)."""
+    if os.environ.get("MARKHOR_SETTINGS"):
+        return Path(os.environ["MARKHOR_SETTINGS"])
+    repo = MARKHOR_ROOT / "settings.yaml"
+    if not repo.is_file() and USER_SETTINGS.is_file():
+        return USER_SETTINGS
+    return repo
+
+
+SETTINGS_PATH = active_settings_path()
 
 # Sections whose contents are not checked against defaults.yaml.
 FREE_FORM = {
@@ -449,7 +466,7 @@ def settings_overrides():
     The active settings file is $MARKHOR_SETTINGS, else markhor's settings.yaml; read at call
     time so stage subprocesses (which inherit MARKHOR_SETTINGS) see the same overrides.
     """
-    path = Path(os.environ.get("MARKHOR_SETTINGS", str(MARKHOR_ROOT / "settings.yaml")))
+    path = active_settings_path()
     if not path.is_file():
         return None, path
     return (_load_yaml(path) or {}).get("config_overrides"), path
@@ -480,6 +497,8 @@ def load_config(path):
     data["include"] = [str(source) for source, _ in files[:-1]]
 
     for dotted in REQUIRED:
+        if dotted == "muse.cube" and data.get("spectrum_source") in ("slit", "none"):
+            continue                      # no cube is read (astrometry then skips the MUSE image)
         if _get_dotted(data, dotted) in (None, ""):
             errors.append("missing required key '{}'".format(dotted))
 
@@ -595,13 +614,16 @@ def load_config(path):
 class Settings(Section):
     def __init__(self, data, source):
         Section.__init__(self, data, "settings")
-        object.__setattr__(self, "source", str(source))
+        # the settings file; None for the built-in defaults (no file)
+        object.__setattr__(self, "source", None if source is None else str(source))
 
     def python_for(self, env):
-        envs = self._data["envs"]
-        if env not in envs:
-            raise ConfigError("settings.yaml has no interpreter for env '{}'".format(env))
-        return envs[env]
+        """The interpreter of a stage environment: ``envs.<env>``; without one, ``envs.fitting``; without
+        that, the interpreter running now. One Python with every dependency therefore needs no
+        ``envs`` at all."""
+        import sys
+        envs = self._data.get("envs") or {}
+        return envs.get(env) or envs.get("fitting") or sys.executable
 
     @property
     def output_root(self):
@@ -637,7 +659,11 @@ class Settings(Section):
             env["PYOBS"] = str(pyobs["root"])
         env["MPLBACKEND"] = "Agg"
         env["SOURCE_DATE_EPOCH"] = "0"
-        env["MARKHOR_SETTINGS"] = str(self.source)
+        if self.source is None:
+            # built-in defaults: the stage subprocesses run elsewhere and must use the same root
+            env["MARKHOR_OUTPUT_ROOT"] = str(self.output_root)
+        else:
+            env["MARKHOR_SETTINGS"] = str(self.source)
         return env
 
     def apply_to_current_process(self):
@@ -650,10 +676,21 @@ class Settings(Section):
             os.environ.setdefault("PYOBS", str(pyobs["root"]))
 
 
+def default_settings():
+    """The settings used when there is no settings file: every stage runs under the current
+    interpreter and the run directories go to $MARKHOR_OUTPUT_ROOT, else ./runs."""
+    root = os.environ.get("MARKHOR_OUTPUT_ROOT") or str(Path.cwd() / "runs")
+    return {"envs": {}, "output_root": root}
+
+
 def load_settings(path=None):
+    """The machine settings: ``path``, else the active settings file (active_settings_path). Without
+    an explicit path, without $MARKHOR_SETTINGS and without a file, the built-in defaults."""
+    if path is None and not os.environ.get("MARKHOR_SETTINGS") and not Path(SETTINGS_PATH).is_file():
+        return Settings(default_settings(), None)
     path = Path(path or SETTINGS_PATH).resolve()
     data = _load_yaml(path)
-    for key in ("envs", "output_root"):
-        if key not in data:
-            raise ConfigError("{} is missing '{}'".format(path, key))
+    data.setdefault("envs", {})            # no envs: every stage under the current interpreter
+    if "output_root" not in data:
+        raise ConfigError("{} is missing '{}'".format(path, "output_root"))
     return Settings(data, path)

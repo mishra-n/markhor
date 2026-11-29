@@ -40,7 +40,10 @@ bagpipes.photometry) and peg_check.json.
 
 import numpy as np
 
-from markhor import peg_check
+from markhor import optional
+# The template check of the peg (photometry.peg.reference) reads external template files; the module
+# is not in every distribution. None when absent: run_check then says so if a peg is asked for.
+peg_check = optional.maybe("markhor.peg_check")
 from markhor.filters import load_filter
 from markhor.photometry import EW_CAP_FACTOR, EW_CAP_MARGIN, emission_line_correction, line_flux_ratio
 
@@ -293,6 +296,8 @@ def run_check(ctx, table, curves):
     measured = float(mags[ref] - mags[via])
     errs = dict(zip(table["band"], table["mag_ab_corr_err"]))
     measured_err = float(np.hypot(errs[ref], errs[via]))
+    if peg_check is None:
+        optional.require("markhor.peg_check", "photometry.peg.reference")
     root = peg_check.pyobs_root(ctx.settings)
     templates = {name: peg_check.load_template(name, root) for name in peg.check.templates}
     cc = peg.check.compare_curves

@@ -9,7 +9,9 @@ import: callers opt in with ``apj_style()`` (an ``rc_context``) or ``interior_ti
   true printed size (ApJ full width) so usetex sizes are literal points once included.
 """
 
+import os
 import re
+import shutil
 
 import matplotlib.pyplot as plt
 
@@ -101,8 +103,30 @@ def interior_cbar_ticks(cbar, labelsize=None, color="0.25"):
         cbar.ax.tick_params(which="major", labelsize=labelsize)
 
 
+# Whether tex_escape escapes for LaTeX. The figure stage turns it off when it draws without LaTeX.
+_TEX = True
+
+
+def tex_available():
+    """Whether figures can be drawn with LaTeX: $MARKHOR_USETEX (0 or 1) when set, else whether
+    ``latex`` is on PATH."""
+    flag = (os.environ.get("MARKHOR_USETEX") or "").strip().lower()
+    if flag:
+        return flag not in ("0", "false", "no", "off")
+    return shutil.which("latex") is not None
+
+
+def set_tex(on):
+    """Escape for LaTeX (the default) or, with ``on`` false, for matplotlib's own text layout, where
+    only ``$`` is special."""
+    global _TEX
+    _TEX = bool(on)
+
+
 def tex_escape(text):
     """Escape LaTeX specials in plain text (band keys, line names) for usetex."""
+    if not _TEX:
+        return str(text).replace("$", r"\$")
     out = []
     for ch in str(text):
         if ch in "_#%&$":

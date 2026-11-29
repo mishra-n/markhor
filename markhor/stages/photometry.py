@@ -21,10 +21,15 @@ from collections import OrderedDict
 
 import numpy as np
 
+from markhor import optional
 from markhor.cosmo import arcsec_per_kpc
 from markhor.imaging import corrected_wcs, load_image, load_offsets, target_segmap
 from markhor.photometry import (empty_aperture_correction, galactic_extinction, halo_null_test,
                                 segment_photometry)
+
+# The options whose modules are outside the core package (markhor.optional).
+QSO_PSF_OPTION = "photometry.qso_subtraction.method: psf"
+FWD_OPTION = "photometry.method: fwdmodel"
 
 FLUX_COLUMNS = ["fnu_ujy", "fnu_ujy_err", "fnu_dered_ujy", "fnu_dered_ujy_err"]
 # photometry.qso_subtraction: the quasar light the PSF model took out of the segment, its spread
@@ -139,7 +144,7 @@ def qso_setup(ctx):
     if method != "psf":
         raise ValueError("photometry.qso_subtraction.method must be none or psf, not {!r}".format(method))
     from astropy.coordinates import SkyCoord
-    from markhor.fluxcal import _cubs_qso
+    _cubs_qso = optional.require("markhor.fluxcal", QSO_PSF_OPTION)._cubs_qso
     qso = _cubs_qso().get(ctx.cfg.target.field)
     if qso is None:
         ctx.log.warning("no quasar position for field %s: no quasar subtraction", ctx.cfg.target.field)
@@ -155,7 +160,8 @@ def qso_setup(ctx):
 def qso_band_model(ctx, band):
     """The band's quasar PSF model (markhor.groundpsf / markhor.hstpsf) as segment_photometry's
     ``qso`` argument plus its centre and core radius, or (None, reason)."""
-    from markhor import groundpsf, hstpsf
+    groundpsf = optional.require("markhor.groundpsf", QSO_PSF_OPTION)
+    hstpsf = optional.require("markhor.hstpsf", QSO_PSF_OPTION)
     from markhor.registry import qso_model_path
     field = ctx.cfg.target.field
     path, image = qso_model_path(field, ctx.settings, band)
@@ -205,7 +211,7 @@ def qso_flags(res, band, header, data, model, qcfg, scale, null):
     90/180/270 deg (on the spikes if the target is) off the other copies by > 3 sigma and > half
     the flux error. The quasar fraction and variant spread alone are noted, not flagged: the
     error carries them."""
-    from markhor import groundpsf
+    groundpsf = optional.require("markhor.groundpsf", QSO_PSF_OPTION)
     flags, notes = [], []
     flux = res["flux"]
     frac = res["qso_flux"] / abs(flux) if flux != 0 else np.inf
@@ -283,7 +289,7 @@ def run(ctx):
     tc = fopts = None
     fwd_panels, fwd_sed, fwd_summary = [], [], {}
     if use_fwd:
-        from markhor import imgfwd
+        imgfwd = optional.require("markhor.imgfwd", FWD_OPTION)
         fwd_offsets = offsets or load_offsets(ctx.require("astrometry", "offsets"))
         tc = imgfwd.TargetContext(cfg, ctx.settings, fwd_offsets, seg_ids,
                                   near_qso=bool(qso is not None and qso["applied"]))
@@ -383,7 +389,7 @@ def run(ctx):
     plot_stamps(ctx.product("plot"), stamps, seg_id, cfg, size_arcsec, bool(pcfg.apply_astrometry),
                 log=ctx.log)
     if use_fwd:
-        from markhor import fwdplots
+        fwdplots = optional.require("markhor.fwdplots", FWD_OPTION)
         fwdplots.target_page(ctx.product("fwd_plot"), cfg.name, fwd_panels, fwd_sed)
     return {"segment_id": seg_id, "aperture_arcsec": cfg.segmap.aperture_arcsec,
             "method": "fwdmodel" if use_fwd else "segment",
@@ -402,7 +408,7 @@ def forward_band(ctx, tc, band, data, header, wcs, res, qrow, ea, opts, i_band, 
     """The forward model of one band (markhor.imgfwd): (FWD_COLUMNS, result, QSO_COLUMNS, EA record)
     of the row. The segment result ``res`` becomes seg_fnu_ujy; a band the forward model cannot
     measure keeps it, with fwd_flag set. ``panels``/``sed``/``summary`` collect the review page."""
-    from markhor import imgfwd
+    imgfwd = optional.require("markhor.imgfwd", FWD_OPTION)
     rng = np.random.default_rng([int(ctx.cfg.photometry.bkg_seed), 100 + i_band])
     try:
         r = imgfwd.measure_hst(tc, band, opts, rng) if band.space else \

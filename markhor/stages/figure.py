@@ -6,13 +6,14 @@ Reads only stage products and the target config:
     sed_products/sed_panel.npz     SED panel arrays
     spectrum/spectrum_1d.fits      data in the emission-line windows
     linefit/chain.npz              line model (via markhor.linefit.model.evaluate)
-    environment/environment.npz    environment map
+    environment/environment.npz    environment map (when the environment stage is part of the DAG)
     sfr/sfr.json                   main-sequence panel
     ism/ism.json                   optional: metallicity / class text box on the SFMS panel
                                    (figure.ism_annotation); the figure is drawn without it
                                    when the ism stage has not run
 
-and draws them with markhor.plots.summary (usetex, PDF). The line panels are chosen by
+and draws them with markhor.plots.summary (PDF; with LaTeX when it is installed, see
+markhor.plots.style.tex_available). The line panels are chosen by
 figure.line_priority unless figure.line_panels lists them (lines_panel.panel_lines).
 """
 
@@ -24,12 +25,16 @@ import astropy.units as u
 from astropy.coordinates import SkyCoord
 
 from markhor.imaging import load_offsets
-from markhor.plots import cutouts, environment, lines_panel, sed, summary
+from markhor.plots import cutouts, lines_panel, sed, style, summary
 
 
 def run(ctx):
     cfg = ctx.cfg
     log = ctx.log
+    usetex = style.tex_available()
+    style.set_tex(usetex)
+    if not usetex:
+        log.info("no LaTeX: the summary is drawn with matplotlib's own text layout")
 
     # --- stamps -------------------------------------------------------------
     offsets = load_offsets(ctx.require("astrometry", "offsets"))
@@ -73,7 +78,11 @@ def run(ctx):
         log.info("no spectrum (spectrum_source none): no emission-line panels")
 
     # --- environment + SFMS ---------------------------------------------------
-    env = environment.load_environment(ctx.require("environment", "data"))
+    from markhor.registry import STAGES
+    env = None
+    if "environment" in STAGES:
+        from markhor.plots import environment
+        env = environment.load_environment(ctx.require("environment", "data"))
     sfr = ctx.read_json("sfr", "summary") if applicable("sfr", cfg) else _sfr_from_sed(ctx)
     ism = _read_ism(ctx) if cfg.figure.get("ism_annotation", True) else None
 
@@ -83,12 +92,14 @@ def run(ctx):
         sed_panel=sed_panel, filter_curves=curves, line_panels=panels, environment=env,
         sfr=sfr, options=options, ism=ism, line_note=_line_note(ctx))
     out = ctx.product("summary")
-    summary.render_summary(data, out)
+    summary.render_summary(data, out, usetex=usetex)
     log.info("wrote %s", out)
 
-    half = float(cfg.environment.panel_half_width_kpc)
-    in_view = [abs(x) <= half and abs(y) <= half
-               for x, y in zip(env["dra_outer_kpc"], env["ddec_outer_kpc"])]
+    in_view = None
+    if env is not None:
+        half = float(cfg.environment.panel_half_width_kpc)
+        in_view = [abs(x) <= half and abs(y) <= half
+                   for x, y in zip(env["dra_outer_kpc"], env["ddec_outer_kpc"])]
     return {
         "output": str(out),
         "stamps": [s.key for s in stamps],
@@ -99,7 +110,7 @@ def run(ctx):
         "line_panels": names,
         "line_medium": medium,
         "line_ylim": [float(v) for v in lines_panel.auto_ylim(panels)] if panels else None,
-        "n_neighbours_in_view": int(sum(in_view)),
+        "n_neighbours_in_view": None if in_view is None else int(sum(in_view)),
         "sfms_logm_range": [float(v) for v in summary.sfms_range(data)],
         "ism_annotation": bool(ism and options["ism_annotation"]),
     }

@@ -6,6 +6,8 @@ kept importable under Python 3.7.
 
 from collections import OrderedDict
 
+from markhor import optional
+
 
 class Stage(object):
     def __init__(self, name, env, deps, config_keys, summary, code=()):
@@ -23,7 +25,7 @@ class Stage(object):
         return "markhor.stages." + self.name
 
 
-STAGES = OrderedDict((s.name, s) for s in [
+_ALL_STAGES = [
     Stage("astrometry", "fitting", [],
           ["target", "paths", "bands", "astrometry", "muse.cube", "muse.valid_spaxels"],
           "per-band WCS offsets relative to the reference band", ["imaging.py", "extract.py"]),
@@ -80,7 +82,20 @@ STAGES = OrderedDict((s.name, s) for s in [
            "environment.panel_half_width_kpc", "environment.colorbar_dv_kms"],
           "the combined summary figure", ["plots/*.py", "imaging.py", "sfr.py", "environment.py",
                                           "linefit/*.py"]),
-])
+]
+
+
+def _present(stages):
+    """The stages whose module is part of this distribution, with dependencies on the absent ones
+    removed. With every stage module present this is the list unchanged."""
+    have = [s for s in stages if optional.available(s.module)]
+    names = set(s.name for s in have)
+    for s in have:
+        s.deps = [d for d in s.deps if d in names]
+    return have
+
+
+STAGES = OrderedDict((s.name, s) for s in _present(_ALL_STAGES))
 
 
 def get_stage(name):
@@ -178,8 +193,9 @@ def qso_model_path(field, settings, band):
     from pathlib import Path
     root = Path(str(settings.output_root)) / field_run_name(field)
     if band.space:
-        from markhor.fieldbuild import FIELDS_DIR
-        from markhor.hstseg import hst_band
+        option = "photometry.qso_subtraction.method: psf"
+        FIELDS_DIR = optional.require("markhor.fieldbuild", option).FIELDS_DIR
+        hst_band = optional.require("markhor.hstseg", option).hst_band
         try:
             hb = hst_band(Path(FIELDS_DIR) / "{}.yaml".format(field))
         except Exception:
@@ -193,7 +209,8 @@ def band_psf_inputs(cfg, settings):
     ground band's band_psf/<band>.npz; its band_psf/per_target/<band>/<target>.npz where one exists
     and photometry.fwdmodel.per_target_psf is on; for a band with psf_stretch: psfsize, the field's
     hst.npz (the stretched kernels) and the band's DR10 psfsize maps."""
-    from markhor import bandpsf, imgfwd
+    bandpsf = optional.require("markhor.bandpsf", "photometry.method: fwdmodel")
+    imgfwd = optional.require("markhor.imgfwd", "photometry.method: fwdmodel")
     field, target = cfg.target.field, cfg.target.name
     per_target = bool(cfg.photometry.fwdmodel.get("per_target_psf", False))
     out, stretch = [], False
@@ -218,14 +235,14 @@ def external_inputs(name, cfg, settings):
     bands = cfg.bands_list
     images = [b.image for b in bands]
     curves = [b.filter_curve for b in bands]
-    from markhor.catalog import survey_catalogs
-    catalogs = survey_catalogs(cfg.target.field, settings)     # CUBS_allspec for a CUBS field
+    catalog = optional.maybe("markhor.catalog")              # the survey catalogues, when there are any
+    catalogs = catalog.survey_catalogs(cfg.target.field, settings) if catalog else {}
     allspec = catalogs.get("allspec")
     if name == "astrometry":
         if cfg.astrometry.source == "field":
             out = [field_offsets_path(cfg.target.field, settings)]
         else:
-            out = images + ([cfg.muse.cube] if cfg.astrometry.include_muse else [])
+            out = images + ([cfg.muse.cube] if cfg.astrometry.include_muse and cfg.muse.cube else [])
     elif name == "photometry":
         out = images + [cfg.segmap.file] + ([allspec] if cfg.reddening.source == "catalog" else [])
         qs = cfg.photometry.get("qso_subtraction")

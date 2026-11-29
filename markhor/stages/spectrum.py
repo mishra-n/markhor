@@ -56,6 +56,8 @@ NAN_RUN_WARN = 10
 BKG_FRACTION_WARN = 0.25
 # Half width of the line windows of the guard, in LSF sigmas.
 BKG_FRACTION_NSIGMA = 3.0
+# The option whose module (markhor.qsosub) is outside the core package (markhor.optional).
+QSO_NMF_OPTION = "spectrum.qso_subtraction.method: nmf"
 
 
 def run(ctx):
@@ -68,7 +70,8 @@ def run(ctx):
         from markhor import slitspec
         return slitspec.run_stage(ctx)
     if sp.extraction == "fwdmodel":
-        from markhor import fwdmodel
+        from markhor import optional
+        fwdmodel = optional.require("markhor.fwdmodel", "spectrum.extraction: fwdmodel")
         return fwdmodel.run_stage(ctx)
 
     info = extract.CubeInfo(cfg.muse.cube)
@@ -192,7 +195,8 @@ def run(ctx):
     }
     _write_fits(ctx.product("spectrum"), res, cfg, info, meta)
     if qso_rec is not None:
-        from markhor import qsosub
+        from markhor import optional
+        qsosub = optional.require("markhor.qsosub", QSO_NMF_OPTION)
         qso_rec = qsosub.finish(ctx, info, qso_rec, galaxy, res["flux"], res["wave"])
         _qso_header(ctx.product("spectrum"), qso_rec)
 
@@ -262,7 +266,11 @@ def _qso_subtraction(ctx, info, wcs, galaxy, cx, cy, pix, seg_on_muse=None):
     """spectrum.qso_subtraction (markhor.qsosub): the quasar model of the spaxels this
     extraction can read -- the aperture and the background region around it -- set as
     ``info.model``. Returns the record (None when the method is none)."""
-    from markhor import qsosub
+    qs = ctx.cfg.spectrum.get("qso_subtraction")
+    if qs is None or str(qs.method or "none") == "none":
+        return None            # what qsosub.prepare returns for it, without needing the module
+    from markhor import optional
+    qsosub = optional.require("markhor.qsosub", QSO_NMF_OPTION)
     ny, nx = info.spatial_shape
     yy, xx = np.mgrid[0:ny, 0:nx]
     rr = np.hypot(xx - cx, yy - cy) * pix

@@ -5,6 +5,7 @@ import importlib
 import json
 import sys
 
+from markhor import optional
 from markhor.registry import STAGES
 
 # Command groups that live in their own modules. Each module defines
@@ -38,16 +39,19 @@ def main(argv=None):
     sh = sub.add_parser("show", help="print the resolved configuration")
     sh.add_argument("target")
 
-    i = sub.add_parser("init", help="write a config skeleton for a new target from CUBS_allspec")
-    i.add_argument("--name", required=True)
-    i.add_argument("--data-dir", required=True)
-    grp = i.add_mutually_exclusive_group(required=True)
-    grp.add_argument("--id-muse", type=int, help="CUBS_allspec ID_MUSE (with --field)")
-    grp.add_argument("--radec", nargs=2, type=float, metavar=("RA", "DEC"))
-    i.add_argument("--field", help="CUBS field name as in CUBS_allspec FIELD")
-    i.add_argument("--out", help="output path (default targets/<name>.yaml)")
+    if optional.available("markhor.init"):
+        i = sub.add_parser("init", help="write a config skeleton for a new target from CUBS_allspec")
+        i.add_argument("--name", required=True)
+        i.add_argument("--data-dir", required=True)
+        grp = i.add_mutually_exclusive_group(required=True)
+        grp.add_argument("--id-muse", type=int, help="CUBS_allspec ID_MUSE (with --field)")
+        grp.add_argument("--radec", nargs=2, type=float, metavar=("RA", "DEC"))
+        i.add_argument("--field", help="CUBS field name as in CUBS_allspec FIELD")
+        i.add_argument("--out", help="output path (default targets/<name>.yaml)")
 
     for name, module, help_text in PLUGINS:
+        if not optional.available(module):
+            continue                  # the command is not part of this distribution
         p = sub.add_parser(name, help=help_text)
         try:
             mod = importlib.import_module(module)
