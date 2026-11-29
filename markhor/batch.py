@@ -86,6 +86,7 @@ class Job(object):
     """One target of a batch; its fields are updated by the worker thread as lines arrive."""
 
     title = TITLE
+    column = "system"                   # heading of the first column of the status and summary tables
 
     def __init__(self, system, name, cmd, env, cwd, log_path, error=None):
         self.system = system
@@ -217,7 +218,7 @@ def run_job(job, printer, cancel):
 
 
 def status_table(jobs):
-    lines = ["  {:<20} {:<10} {:<14} {:>8}  {}".format("system", "state", "stage", "elapsed", "log")]
+    lines = ["  {:<20} {:<10} {:<14} {:>8}  {}".format(_column(jobs), "state", "stage", "elapsed", "log")]
     for j in jobs:
         stage = j.stage or (j.failed_stages[0] if j.failed_stages else "")
         lines.append("  {:<20} {:<10} {:<14} {:>8}  {}".format(
@@ -229,6 +230,10 @@ def _title(jobs):
     return jobs[0].title if jobs else TITLE
 
 
+def _column(jobs):
+    return jobs[0].column if jobs else Job.column
+
+
 def summary_table(jobs, dry_run=False):
     ok = sum(1 for j in jobs if j.state == "ok")
     bad = [j for j in jobs if j.state != "ok"]
@@ -236,7 +241,8 @@ def summary_table(jobs, dry_run=False):
         _title(jobs), ok, sum(1 for j in bad if j.state == "failed"),
         ", {} cancelled".format(sum(1 for j in bad if j.state == "cancelled"))
         if any(j.state == "cancelled" for j in bad) else "")
-    lines = [head, "  {:<20} {:<9} {:<14} {:>8}  {}".format("system", "result", "failed stage", "elapsed", "log")]
+    lines = [head, "  {:<20} {:<9} {:<14} {:>8}  {}".format(_column(jobs), "result", "failed stage", "elapsed",
+                                                         "log")]
     for j in jobs:
         failed = ",".join(j.failed_stages) if j.failed_stages else ("-" if j.state != "ok" else "")
         lines.append("  {:<20} {:<9} {:<14} {:>8}  {}".format(
@@ -353,6 +359,7 @@ def build_jobs_from_targets(targets, settings, cwd, python=None, stamp=None, **r
             env = child_env(settings, python, run_dir)
         job = Job(name, name, cmd, env, str(cwd), log_path, error=error)
         job.title = "markhor batch run"
+        job.column = "target"
         jobs.append(job)
     return jobs
 
