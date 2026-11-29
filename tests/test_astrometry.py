@@ -63,8 +63,8 @@ def _shift_arcsec(w_a, w_b, x, y):
 
 
 def test_corrected_wcs_moves_positions_of_a_header_wcs():
-    """A WCS built from a header is already set up; editing CRVAL in place (the pre-markhor
-    helper) left pixel <-> world unchanged."""
+    """A WCS built from a header is already set up; editing CRVAL in place
+    leaves pixel <-> world unchanged."""
     w = WCS(_wcs(0.2, (100, 100)).to_header())
     x = np.array([5.0, 50.0, 95.0])
     fixed = corrected_wcs(w, 0.3, -0.45)
@@ -160,7 +160,7 @@ def test_in_region_footprint_with_margin():
 
 
 def test_box_half_width_from_arcsec():
-    assert A.box_half_width(0.33, 0.03) == 5          # the legacy 11-pixel box on 0.03" pixels
+    assert A.box_half_width(0.33, 0.03) == 5          # an 11-pixel box on 0.03" pixels
     assert A.box_half_width(0.33, 0.187) == 1         # never below 3x3
     assert A.box_half_width(2.0, 0.187) == 5
 

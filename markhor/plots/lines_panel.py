@@ -1,8 +1,6 @@
 """Emission-line windows: data, posterior-median model and 69% band around each line.
 
-Port of the pre-markhor spectrometry/plot_emission_line_panels.py
-(compute_emission_line_panel_data, draw_emission_line_panels). The model is no longer
-rebuilt from the fitter: every evaluation goes through
+The model is not rebuilt from the fitter: every evaluation goes through
 ``markhor.linefit.model.evaluate(chain, wave, theta)``, so the figure never re-derives
 the fit's parameterisation.
 """
@@ -14,8 +12,7 @@ from markhor.lines import (FIXED_DOUBLETS, FREE_DOUBLETS, LINES, kind_of, observ
 from markhor.plots.style import interior_ticks, tex_escape
 from markhor.plots.sed import FLAMBDA_LABEL, LAMBDA_LABEL
 
-# Pre-markhor LINE_LABELS (plot_emission_line_panels.py:37-43), extended to the rest of
-# the markhor line catalogue in the same style.
+# TeX labels of the lines in the markhor line catalogue.
 LINE_LABELS = {
     "NeIII_3869": r"$[ \rm{Ne III} ] \, \lambda3869$",
     "OIII_4960": r"$[ \rm{O III} ] \,  \lambda4960$",
@@ -49,14 +46,14 @@ for _a, _b, _ in list(FIXED_DOUBLETS) + list(FREE_DOUBLETS):
     DOUBLET_PARTNER[_a] = _b
     DOUBLET_PARTNER[_b] = _a
 
-N_BAND_SAMPLES = 200     # posterior draws behind the 69% band (plot_emission_line_panels.py:84)
+N_BAND_SAMPLES = 200     # posterior draws behind the 69% band
 BAND_SEED = 0            # fixes that subsample, so reruns and figures agree (ibid. :85)
 BAND_PERCENTILES = (15.5, 84.5)
 N_GRID = 200             # model grid points across each window
 
 
 def line_label(name):
-    """TeX label of a line: the legacy map, else '[Ion] lambdaNNNN' built from the name."""
+    """TeX label of a line: LINE_LABELS, else '[Ion] lambdaNNNN' built from the name."""
     if name in LINE_LABELS:
         return LINE_LABELS[name]
     ion, _, wl = str(name).partition("_")
@@ -109,7 +106,7 @@ def panel_lines(chain, requested=None, max_panels=5, priority=None):
       2. the remaining slots filled bluest-first from the other fitted lines.
     A doublet that shares one panel window (SHARED_PANELS, [OII] 3727/3729) gets a single
     panel, under its first fitted member. Without ``priority`` the lines are simply the
-    bluest ``max_panels`` (the pre-markhor choice).
+    bluest ``max_panels``.
     """
     if requested:
         return [str(x) for x in requested]
@@ -235,8 +232,7 @@ def auto_ylim(panels, scale=1e18):
 
     Top: 10% headroom over the highest data+error or band edge, rounded up to a nice
     value. Bottom: -1/15 of the top, lowered only if the *model* (not single noisy
-    pixels) goes below it. The pre-markhor panels hard-coded (-2, 30) for their one
-    galaxy, which this rule reproduces.
+    pixels) goes below it.
     """
     def finite(arrays):
         x = np.concatenate([np.ravel(np.asarray(a, dtype=float)) for a in arrays] or [[]])

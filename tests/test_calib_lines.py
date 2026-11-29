@@ -28,7 +28,7 @@ TARGET = """
 
 
 def legacy_chebyshev(wave, coeffs, wave_min, wave_max):
-    """calibrate_emission_lines.py:37-56, verbatim algorithm."""
+    """An independent Chebyshev recursion."""
     x = 2.0 * (wave - wave_min) / (wave_max - wave_min) - 1.0
     t_prev, result = 1.0, coeffs[0]
     t_curr = x

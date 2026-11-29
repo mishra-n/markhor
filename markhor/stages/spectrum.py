@@ -3,11 +3,11 @@
 Sums the cube over the target's SExtractor segment on the MUSE grid (or a circle), and
 subtracts the mean spectrum of the background spaxels scaled to the number of galaxy
 spaxels. The background region is ``spectrum.background`` (masked: HUDF style, every
-segment grown by bkg_gap_arcsec and white-light continuum sources excluded; ring: the
-legacy annulus) and the errors ``spectrum.errors`` (empirical: calibrated on copies of the
+segment grown by bkg_gap_arcsec and white-light continuum sources excluded; ring: an
+annulus) and the errors ``spectrum.errors`` (empirical: calibrated on copies of the
 aperture on empty sky; propagated; legacy) -- see markhor.extract. Writes spectrum_1d.fits,
-noise.npz (empirical errors) and the two diagnostics of the pre-markhor
-spectrometry/contamination.py.
+noise.npz (empirical errors) and two diagnostic figures (the background and subtracted
+spectra, and the spaxel masks).
 
 With ``muse.valid_spaxels: stat`` the spaxels without usable data (``extract.valid_spaxels``:
 off the exposure footprint, STAT = 0) are dropped from the galaxy aperture -- a warning,
@@ -17,7 +17,7 @@ limit, and also every galaxy spaxel that lacks data on more than MAX_PARTIAL_FRA
 wavelengths the aperture covers (``extract.aperture_coverage``): at the edge the footprint
 moves with wavelength, so a spaxel valid on most sampled planes can miss hundreds, where
 the sum would turn NaN. Leaving it out at every wavelength keeps one aperture at all of
-them. Those count in NGALBAD and, of it, NGALPART. ``none`` is the pre-markhor behaviour:
+them. Those count in NGALBAD and, of it, NGALPART. With ``none``
 every spaxel counts.
 
 Guards:
@@ -173,7 +173,7 @@ def run(ctx):
                  "" if valid is None else "; invalid spaxels dropped: {} galaxy, {} background "
                  "region".format(n_gal_invalid, n_ann_invalid))
 
-    margin = int(max(r_out, 1.0) * 2.5 / pix)     # contamination.py:261, the mask-figure crop
+    margin = int(max(r_out, 1.0) * 2.5 / pix)     # the mask-figure crop
     cyi = int(round(cy))
     t1 = time.time()
     res = extract.extract_spectrum(info, galaxy, clean, subtract=bool(sp.subtract_contamination),
@@ -531,7 +531,7 @@ def _write_fits(path, res, cfg, info, meta):
 
 
 def _plot_spectra(path, res, r_in_kpc, r_out_kpc):
-    """Port of contamination.py _save_contamination_figure."""
+    """Diagnostic figure: background spectrum, scaled background, spectrum before and after."""
     import matplotlib.pyplot as plt
 
     wave, n = res["wave"], res["n_gal"]
@@ -556,7 +556,7 @@ def _plot_spectra(path, res, r_in_kpc, r_out_kpc):
 
 def _plot_masks(path, white, seg, seg_id, galaxy, annulus, clean, cx, cy, pix, r_as, inner_as,
                 outer_as, r_kpc, inner_kpc, outer_kpc, extraction):
-    """Port of contamination.py _save_mask_figure (2x2 panels of the spaxel masks)."""
+    """Diagnostic figure: 2x2 panels of the spaxel masks."""
     import matplotlib.pyplot as plt
     from astropy.visualization import ZScaleInterval
     from matplotlib.patches import Circle, Patch

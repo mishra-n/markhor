@@ -36,7 +36,7 @@ muse:
   # the galaxy segment is invalid. stat_edge: the same masks, but a segment that straddles the
   # cube's edge is extracted from its valid part (warning), leaving out too the spaxels without
   # data on more than 0.5% of the wavelengths (the footprint edge moves with wavelength) -- set
-  # it per target. none: legacy behaviour (every spaxel).
+  # it per target. none: every spaxel is used.
   valid_spaxels: stat
 
 segmap:
@@ -142,7 +142,7 @@ photometry:
   bkg_seed: 42            # subsample of background pixels when there are more than 200000
   emline_correction: true
   # photon: line/continuum = sum(EW lam T(lam)) / int T lam dlam (exact for a continuum flat in
-  # f_lambda). legacy: sum(EW T) / (int T / max T), which is too small by a
+  # f_lambda). legacy: sum(EW T) / (int T / max T), kept for comparison; too small by a
   # factor max T unless the curve is peak-normalised (0.44 for the ACS F814W throughput).
   emline_norm: photon
   peg:
@@ -265,7 +265,7 @@ spectrum:
   #           every segment grown by bkg_gap_arcsec (~ the MUSE PSF) and outside continuum
   #           sources the segmentation map lacks; the radius grows in 0.5" steps to
   #           bkg_max_radius_arcsec until bkg_min_spaxels remain
-  #   ring:   the legacy seg == 0 annulus between annulus_kpc radii (starts at the segment edge)
+  #   ring:   the seg == 0 annulus between annulus_kpc radii (starts at the segment edge)
   background: masked
   bkg_gap_arcsec: 0.8
   bkg_radius_arcsec: 3.0
@@ -279,7 +279,7 @@ spectrum:
   #               error with STAT rescaled by the background spaxels' scatter^2/STAT when fewer
   #               than noise_min_apertures copies fit within noise_box_arcsec
   #   propagated: sqrt(sum STAT + n_gal^2 sigma_bg^2 / n_bg)
-  #   legacy:     sqrt(sum STAT + n_gal sigma_bg^2) (an older formula, kept for comparison)
+  #   legacy:     sqrt(sum STAT + n_gal sigma_bg^2) (kept for comparison)
   errors: empirical
   noise_box_arcsec: 60.0     # the whole MUSE field
   noise_avoid_arcsec: 2.0

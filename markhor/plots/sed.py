@@ -1,8 +1,6 @@
 """SED panel and filter-transmission panel.
 
-Port of the drawing half of the pre-markhor bagpipes_plot_helpers.py (draw_sed_panel,
-draw_filter_panel). The SED panel draws sed_products/sed_panel.npz, which holds the same
-arrays as the pre-markhor derived/sed_panel_data.npz; nothing here needs bagpipes.
+The SED panel draws sed_products/sed_panel.npz; nothing here needs bagpipes.
 
 The filter panel reads the target's band filter curves (markhor.filters); it never
 regenerates them. Curve ``j`` and photometric point ``phot_idx == j`` take colour ``j`` of
@@ -29,11 +27,11 @@ from markhor.filters import load_filter
 from markhor.plots.style import filter_letter, interior_ticks, tex_escape
 
 FLUX_UNIT = 1e-18
-# candidate x ticks, thinned to the window by ``sed_ticks`` (the first nine are the legacy set)
+# candidate x ticks, thinned to the window by ``sed_ticks`` (the first nine are the default set)
 SED_XTICKS = [4000, 5000, 6000, 7000, 8000, 10000, 12000, 15000, 20000, 3000, 2500, 30000, 40000]
 TICK_PRIORITY = [10000, 5000, 20000, 3000, 4000, 6000, 8000, 15000, 7000, 12000, 30000, 2500, 40000]
 TICK_MIN_DEX = 0.055 / math.log10(20000.0 / 3800.0)   # closest ticks, as a fraction of the window
-SED_XLIM_BASE = (3800.0, 20000.0)    # the auto window covers at least this (the legacy window) ...
+SED_XLIM_BASE = (3800.0, 20000.0)    # the auto window covers at least this (the default window) ...
 SED_XLIM_CLAMP = (2000.0, 50000.0)   # ... and at most this
 CURVE_EDGE = 0.05                    # a curve's extent: where it exceeds this fraction of its peak
 XLIM_PAD_DEX = 0.02                  # padding beyond the outermost curve edges
@@ -115,8 +113,8 @@ def sed_band_order(d, cfg, tolerance=BAND_ORDER_TOLERANCE):
 
 def short_band_label(label, key):
     """The band's letter for the filter panel: the last $...$ group of its stamp label
-    ('LDSS3 $g$' -> '$g$', 'HST ACS $F814W$' -> '$F814W$'), which reproduces the
-    pre-markhor FILTER_LABELS map; labels without math fall back to roman text."""
+    ('LDSS3 $g$' -> '$g$', 'HST ACS $F814W$' -> '$F814W$'); labels without math fall back to
+    roman text."""
     groups = re.findall(r"\$[^$]+\$", str(label or ""))
     if groups:
         return groups[-1]
@@ -180,8 +178,8 @@ def auto_xlim(curves, base=SED_XLIM_BASE, clamp=SED_XLIM_CLAMP, pad_dex=XLIM_PAD
 
 def sed_ticks(xlim, candidates=SED_XTICKS, priority=TICK_PRIORITY, min_frac=TICK_MIN_DEX):
     """The x ticks inside ``xlim``, thinned so no two are closer than ``min_frac`` of the
-    (log) window, keeping the rounder ones first (TICK_PRIORITY); the legacy window keeps
-    the legacy ticks."""
+    (log) window, keeping the rounder ones first (TICK_PRIORITY); the default window keeps
+    the default ticks."""
     lo, hi = float(xlim[0]), float(xlim[1])
     span = math.log10(hi / lo)
     inside = [t for t in priority if lo <= t <= hi]

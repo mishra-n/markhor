@@ -5,8 +5,7 @@ Conventions
 * SFR from Halpha follows Kennicutt & Evans (2012, Kroupa IMF):
   log SFR = log L(Halpha) - log_c_halpha (cfg.sfr.log_c_halpha = 41.27).
   Any other Balmer line is scaled to Halpha through its intrinsic Case B ratio
-  (markhor.lines.CASE_B), so Hbeta uses 41.27 - log10(2.86) = 40.814. The pre-markhor
-  SFR_relation.py rounded this to 40.82.
+  (markhor.lines.CASE_B), so Hbeta uses 41.27 - log10(2.86) = 40.814.
 * Attenuation follows the Calzetti et al. (2000) curve k(lambda) with R_V = 4.05, for stars
   and gas alike: A_lambda = k(lambda) A_V / R_V.
 * Balmer decrement for two Balmer lines, one redder and one bluer:
@@ -34,8 +33,7 @@ BALMER_PREFERENCE = ["Halpha", "Hbeta", "Hgamma", "Hdelta"]
 # dust-corrected Hbeta/Halpha (Kennicutt 1998 x 0.62).
 #   boogaard2018          the paper's main result (Sect. 5.1, "we will refer primarily to the fit
 #                         based on all the data, Eq. (11)"): full sample, bias-corrected.
-#   boogaard2018_lowmass  Eq. (13): the log M* < 9.5 subsample, bias-corrected. The pre-markhor
-#                         spectrometry/utils.py boogaard_ms used these numbers.
+#   boogaard2018_lowmass  Eq. (13): the log M* < 9.5 subsample, bias-corrected.
 MAIN_SEQUENCES = OrderedDict([
     ("boogaard2018", {
         "a": 0.83, "b": -0.83, "c": 1.74, "logm0": 8.5, "z0": 0.55, "sigma": 0.44,

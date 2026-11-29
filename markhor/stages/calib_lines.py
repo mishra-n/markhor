@@ -5,14 +5,12 @@ line flux measured on that spectrum is calibrated by multiplying it by calib(lam
 line's observed vacuum wavelength, observed_wavelength(line, z, "vacuum").
 
 The line chain and the calibration posterior come from independent fits. They are combined
-by Monte Carlo exactly as the pre-markhor calibrate_emission_lines.py did (run_calibration,
-l.117-123 and 170-176):
+by Monte Carlo:
 - cfg.calib_lines.n_draws draws from one numpy.random.default_rng(cfg.calib_lines.seed);
 - each draw pairs a line-chain sample and a calibration sample, both drawn uniformly with
   replacement, the chain indices first.
-The default seed, 42, is the one the legacy script hard-coded. The
-calibration-sample index of every draw is stored, so the sfr stage can take other bagpipes
-quantities (A_V, M*) from the same posterior sample. Unlike the legacy script, calib is
+The default seed is 42. The calibration-sample index of every draw is stored, so the sfr
+stage can take other bagpipes quantities (A_V, M*) from the same posterior sample. calib is
 evaluated at the systemic z rather than at z + dz of each chain sample (a < 1e-4 change).
 
 Stellar Balmer absorption (cfg.calib_lines.balmer_absorption): ``sed`` adds to every Balmer
@@ -65,7 +63,7 @@ from markhor.lines import observed_wavelength
 from markhor.sed.calib import calib_factor, domain_vac, load_calib
 from markhor.sfr import pct, snr
 
-N_DRAWS = 10000   # calibrate_emission_lines.py:371, the --n-draws default (cfg.calib_lines.n_draws)
+N_DRAWS = 10000   # default number of draws (cfg.calib_lines.n_draws)
 
 
 def draw_pairs(n_chain, n_calib, n_draws, seed):

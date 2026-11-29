@@ -63,7 +63,7 @@ def ew_samples(res):
     """(flux, centre, continuum at the centre, EW) samples, each (n, n_line).
 
     EW = flux / continuum at the line centre (observed frame, A), NaN where the continuum
-    is not positive (fit_emission_lines.py:155-176).
+    is not positive.
     """
     lm, s = res["model"], res["samples"]
     flux = lm.line_fluxes(s)

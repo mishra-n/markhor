@@ -30,8 +30,7 @@ def load_image(path, hdu=None):
 def corrected_wcs(wcs, dra_arcsec, ddec_arcsec):
     """Copy of ``wcs`` with CRVAL shifted to remove a (dRA cos dec, dDec) offset in arcsec.
 
-    The operation of the reference helper get_corrected_wcs:
-    the measured offset (band minus reference) is subtracted from CRVAL.
+    The measured offset (band minus reference) is subtracted from CRVAL.
     """
     if not dra_arcsec and not ddec_arcsec:
         return wcs

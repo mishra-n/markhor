@@ -13,7 +13,7 @@ Dust (cfg.sfr.dust), applied per draw of calib_lines/line_posteriors.npz:
   sed     A_V of the bagpipes fit. bagpipes attenuates nebular lines with eta x A_V on the
           same Calzetti curve as the stars (eta = 1 unless the dust fit_instructions set it),
           so A_V,gas = eta A_V,SED.
-  none    no correction (what the pre-markhor analysis did).
+  none    no correction.
   auto    balmer if the second line has S/N >= cfg.sfr.min_snr_decrement, else none: the
           gas attenuation is not assumed from the stars (no A_V,gas = eta A_V,SED), so the
           uncorrected line SFR is a lower limit.

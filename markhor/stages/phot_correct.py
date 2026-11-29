@@ -97,7 +97,7 @@ def emission_lines(ctx, table, curves):
         if (~good).any():
             ctx.log.warning("skipping lines with non-finite EW: %s", list(ews.loc[~good, "line"]))
         ews = ews[good]
-        # Symmetrised EW errors, as emission_line_correct_photometry.py:117.
+        # Symmetrised EW errors.
         ew_err = 0.5 * (ews["ew_obs_err_lo"].values + ews["ew_obs_err_hi"].values)
         ctx.log.info("emission lines: %s", ", ".join("{} {:.1f} A (EW {:.2f} A)".format(
             r.line, r.wave_obs, r.ew_obs) for r in ews.itertuples()))
@@ -309,7 +309,7 @@ def run_check(ctx, table, curves):
                               peg_enabled=bool(peg.enabled))
     rec["peg_possible"] = True
     # the measured F814W - i against the templates' i - F814W: ~0 when both bands measure the same
-    # light (total, forward-modelled fluxes); the old segment offsets were aperture loss
+    # light (total, forward-modelled fluxes); an offset with segment fluxes is aperture loss
     if rec.get("template_mean") is not None and rec.get("measured_offset") is not None:
         rec["residual_offset"] = float(rec["measured_offset"] + rec["template_mean"])
     rec["measured_offset_err"] = measured_err

@@ -765,7 +765,7 @@ def test_short_titles_and_letters():
     assert style.filter_letter("MegaPipe $u$", tagged=True) == r"$u_{\rm MP}$"
     assert style.filter_letter("WFC3 $f140w$") == "$F140W$"
     assert style.filter_letter("DECam $g$", figure_label="$g'$") == "$g'$"
-    # unchanged for the legacy labels
+    # the same letters as short_band_label for these labels
     for label in ("LDSS3 $g$", "FourStar $H$", "HST ACS $F814W$"):
         assert style.filter_letter(label) == sed.short_band_label(label, "x")
 

@@ -19,10 +19,10 @@ Predicted lines (``phot_correct.lines_outside_muse: predict``).
 phot_correct removes only the lines linefit measured (finite EW in linefit/ews.csv). Every other
 line of ``PRED_LINES`` -- beyond the spectrum's range, dropped by linefit (sky line, telluric, no
 valid pixels, excluded in config) or never in its list -- is predicted from the measured ones
-(``predict``): Case B for H I / He I (pyneb, T = 1e4 K, n_e = 100), T8's empirical MUSE-dwarf ratios
-for the metal lines, Calzetti dust between a line and its anchor from the Balmer decrement
-(Halpha and Hbeta at linefit S/N >= 3; else none, Case B: T8 found the SED route not supported by
-the measured decrements). Line fluxes are put on the photometric scale with ``spectrum_scale``
+(``predict``): Case B for H I / He I (pyneb, T = 1e4 K, n_e = 100), empirical ratios from MUSE
+dwarf-galaxy spectra for the metal lines, Calzetti dust between a line and its anchor from the Balmer decrement
+(Halpha and Hbeta at linefit S/N >= 3; else none, Case B: the measured decrements do not support
+taking it from the SED fit). Line fluxes are put on the photometric scale with ``spectrum_scale``
 (the median over the measured lines of EW x the photometric continuum / line flux), so relative
 slit spectra work as MUSE ones do. A suppressed Halpha (Hbeta S/N >= 5, Halpha S/N < 3,
 Halpha/Hbeta < 2: the MUSE red edge in telluric H2O) adds its Case-B deficit.
@@ -186,7 +186,7 @@ def calibration(cfg, settings, table, log):
 # predicted lines
 # ---------------------------------------------------------------------------
 
-# Vacuum rest wavelengths (T8's list: every line markhor fits, plus the ones it never does).
+# Vacuum rest wavelengths: every line markhor fits, plus the ones it never does.
 PRED_LINES = [
     ("OII_3727", 3727.09), ("OII_3729", 3729.88), ("Heta", 3836.47), ("NeIII_3869", 3869.86),
     ("Hzeta", 3890.15), ("HeI_3889", 3889.75), ("NeIII_3968", 3968.59), ("Hepsilon", 3971.20),
@@ -201,7 +201,7 @@ PRED_LINES = [
 ]
 PRED_WAVE = dict(PRED_LINES)
 # Case B flux / Hbeta, T = 1e4 K, n_e = 100 (pyneb 1.1.17: Storey & Hummer 1995 for H I; Porter et
-# al. 2012/13 for He I at y+ = 0.085), as T8's t8_common.case_b_ratios.
+# al. 2012/13 for He I at y+ = 0.085).
 CASE_B = {
     "Halpha": 2.8632, "Hbeta": 1.0, "Hgamma": 0.46834, "Hdelta": 0.25895, "Hepsilon": 0.15903,
     "Hzeta": 0.10502, "Heta": 0.073126, "Paepsilon": 0.036567, "Padelta": 0.055457,
@@ -209,8 +209,8 @@ CASE_B = {
     "Brgamma": 0.027814, "HeI_3889": 0.096392, "HeI_4473": 0.042091, "HeI_5877": 0.11612,
     "HeI_6680": 0.033006, "HeI_7067": 0.020497,
 }
-# Medians of T8's ratio priors (T8/tables/line_ratio_priors.json 'adopted': observed ratios of the
-# 216 production MUSE dwarfs; t8_common.DEFAULT_PRIORS for the literature ones, intrinsic).
+# Median line ratios: observed ratios in the MUSE spectra of 216 dwarf galaxies, and intrinsic
+# literature ratios where those are not measured.
 RATIOS = {
     "OII_over_Hbeta": 2.6408233860968906,
     "OIII5008_over_Hbeta": 2.5540453368889158,
@@ -284,9 +284,9 @@ def spectrum_scale(ews, continuum, absolute=True):
     """(scale, n, how): the photometric flux of a unit spectrum line flux, the median of
     EW x continuum(lam) / flux over the measured lines with line S/N >= MIN_SNR_SCALE and
     continuum S/N >= MIN_CONT_SNR (the EW of a line on an undetected continuum says nothing of
-    the scale: 4-10x off in T8's line-dominated dwarfs) and between the continuum's bands
+    the scale: 4-10x off in line-dominated dwarfs) and between the continuum's bands
     (no extrapolation). Without such a line: 1 for a flux-
-    calibrated spectrum (``absolute``: MUSE; T8's bagpipes calibration is 1.6 at the median, so
+    calibrated spectrum (``absolute``: MUSE; the bagpipes calibration of MUSE dwarfs is 1.6 at the median, so
     the prediction is then low), else nan. (nan, 0, ...) without a flux column."""
     if "flux" not in ews.columns:
         return float("nan"), 0, "no line fluxes"

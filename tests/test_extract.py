@@ -98,7 +98,7 @@ def write_target(tmp_path, data_dir, name="SYN", **sections):
         "paths": {"data_dir": str(data_dir)},
         "muse": {"cube": "cube.fits", "wave_medium": "air"},
         "segmap": {"file": "seg.fits"},
-        # the legacy ring and error formula unless a test asks otherwise
+        # the ``ring`` background and ``legacy`` errors unless a test asks otherwise
         "spectrum": {"background": "ring", "errors": "legacy"},
         "bands": [{"key": "r", "image": "r.fits", "filter_curve": "r.txt",
                    "flux_method": "as_is", "mag_method": "photflam"}],
@@ -119,7 +119,7 @@ def make_ctx(target_yaml, tmp_path, stage):
 
 
 def legacy_reference(data, var, gal, clean, subtract):
-    """contamination.py:130-186 + main.py:121-124, straight from the full arrays."""
+    """The ``legacy`` error formula, straight from the full arrays."""
     d = data.astype(np.float64)
     v = var.astype(np.float64)
     flux = np.sum(d[:, gal], axis=1)
@@ -221,7 +221,7 @@ def test_extract_matches_legacy_formula(dataset, subtract):
     else:
         assert np.all(res["err_bg"] == 0) and np.all(res["bkg"] == 0)
         np.testing.assert_array_equal(res["err"], res["err_muse"])
-    # the notch: NaN flux, zero error, like the legacy file
+    # the notch: NaN flux, zero error
     assert np.all(~np.isfinite(res["flux"][NOTCH[0]:NOTCH[1]]))
     assert np.all(res["err"][NOTCH[0]:NOTCH[1]] == 0)
 
@@ -294,7 +294,7 @@ def test_spectrum_stage_segmap(dataset):
     ok = d["ERR"] > 0
     np.testing.assert_allclose(d["ERR"][ok] ** 2, d["ERR_MUSE"][ok] ** 2 + d["ERR_BG"][ok] ** 2,
                                rtol=1e-12)
-    # the galaxy mask is the reprojected segment: compare with the legacy formula directly
+    # the galaxy mask is the reprojected segment: compare with the ``legacy`` error formula directly
     from markhor.imaging import load_segmap, reproject_segmap
     seg, sw = load_segmap(dataset["dir"] / "seg.fits")
     info = extract.CubeInfo(dataset["dir"] / "cube.fits")

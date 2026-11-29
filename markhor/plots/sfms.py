@@ -1,8 +1,7 @@
 """The target against the star-forming main sequence, from sfr/sfr.json.
 
-Port of the pre-markhor SFR_relation.py: draw_sfms_panel. The galaxy's stellar mass and
-its SED and line SFRs are the sfr.json percentiles instead of literals, and the main
-sequence is the relation sfr.json records. The mass axis widens to the target's
+The galaxy's stellar mass and its SED and line SFRs are the sfr.json percentiles, and the
+main sequence is the relation sfr.json records. The mass axis widens to the target's
 p16 - 0.3 ... p84 + 0.3 when that is outside the configured range (auto_logm_range).
 
 draw_ism_annotation adds the ism stage's metallicity and classes (ism/ism.json) as a
@@ -153,7 +152,7 @@ def draw_sfms_panel(ax, sfr, z, *, logm_range=(7.0, 9.5), label_fs=13, tick_fs=N
 
 
 def _legend_corner(ax, mass, sfr):
-    """"lower right" (the legacy placement) unless the target's points fall in the
+    """"lower right" (the default placement) unless the target's points fall in the
     lower-left of the panel, where that wide legend would cover them (low-mass targets)."""
     if mass is None:
         return "lower right"

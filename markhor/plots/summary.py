@@ -291,7 +291,7 @@ def add_cutouts(fig, gs_cut, data):
 
 
 def sed_xlim(data):
-    """figure.sed_xlim when set, else the legacy window widened to every filter curve
+    """figure.sed_xlim when set, else the default window widened to every filter curve
     (markhor.plots.sed.auto_xlim)."""
     return data.options.get("sed_xlim") or auto_xlim(data.filter_curves)
 

@@ -1,21 +1,19 @@
 """Emission-line fit: line selection, pixel mask, maximum likelihood, then emcee.
 
-Port of the pre-markhor spectrometry/fitting.py EmissionLineFitter and
-fit_emission_lines.py run_emission_line_fit, with the changes of the markhor plan:
+Design:
 
 * lines come from markhor.lines.selection_from_config and are placed with vacuum rest
   wavelengths converted to the spectrum's medium (markhor.linefit.model);
 * the pixel mask is lines.valid_pixels, minus the AO notch and the sky lines;
-* the likelihood uses only pixels inside the continuum windows (legacy summed chi^2 over
-  the whole spectrum with the model set to 0 outside them);
+* the likelihood uses only pixels inside the continuum windows;
 * doublets are tied through lines.FIXED_DOUBLETS / FREE_DOUBLETS, widths through
   lines.tie_widths, and bounds come from the config;
 * emcee (initial ball and sampler) is seeded from lines.mcmc.seed.
 
-The maximum-likelihood step is kept, but made effective: legacy ran L-BFGS-B on raw cgs
-parameters (~1e-17), where its finite-difference steps are useless and it returned its
-starting guess. Here L-BFGS-B runs on parameters scaled to order unity, starting from a
-dz grid scan in which the continuum and fluxes are solved linearly.
+The maximum-likelihood step runs L-BFGS-B on parameters scaled to order unity (on raw cgs
+parameters, ~1e-17, its finite-difference steps would be useless and it would return its
+starting guess), starting from a dz grid scan in which the continuum and fluxes are solved
+linearly.
 """
 
 import logging
@@ -78,7 +76,7 @@ class LineFitter(object):
         return float(np.dot(r * r, self.ivar))
 
     def log_prob(self, theta):
-        if not np.all((theta > self.lo) & (theta < self.hi)):     # fitting.py:387-390
+        if not np.all((theta > self.lo) & (theta < self.hi)):
             return -np.inf
         c = self.chi2(theta)
         return -0.5 * c if np.isfinite(c) else -np.inf
@@ -101,7 +99,7 @@ class LineFitter(object):
         return np.array(out)
 
     def start(self, flux_scale):
-        """Initial guess as fit_emission_lines.py:417-429 (fluxes = max flux, sigma 50 km/s,
+        """Initial guess (fluxes = max flux, sigma 50 km/s,
         continuum level = mean flux, everything else mid-bounds), with the window mean."""
         theta = 0.5 * (self.lo + self.hi)
         for i, lab in enumerate(self.model.labels):
@@ -152,7 +150,7 @@ class LineFitter(object):
         return best[1]
 
     def maximize(self, theta0, flux_scale):
-        """L-BFGS-B on -log L inside the bounds (fitting.py:538-575), in scaled units."""
+        """L-BFGS-B on -log L inside the bounds, in scaled units."""
         s = self.param_scale(flux_scale)
         theta0 = np.clip(theta0, self.lo, self.hi)
 
@@ -167,7 +165,7 @@ class LineFitter(object):
 
     # ---- MCMC --------------------------------------------------------------
     def initial_ball(self, centre, nwalkers, flux_scale, rng):
-        """Walkers around ``centre`` with the jitter of fitting.py:648-671."""
+        """Walkers in a small ball around ``centre``."""
         span = self.hi - self.lo
         centre = np.clip(centre, self.lo + 1e-6 * span, self.hi - 1e-6 * span)
         p0 = np.empty((nwalkers, self.ndim))

@@ -81,7 +81,7 @@ def test_boogaard2018_main_sequence():
     # slope 0.83 and (1 + z)^1.74, Eq. (11)
     assert np.isclose(S.main_sequence(9.5, 0.55)[0] - ms, 0.83)
     assert np.isclose(S.main_sequence(8.5, 1.0)[0] - ms, 1.74 * np.log10(2.0 / 1.55))
-    # Eq. (13), the log M* < 9.5 fit the pre-markhor utils.py boogaard_ms used
+    # Eq. (13), the log M* < 9.5 fit
     low, sig_low = S.main_sequence(8.48, 0.5717, "boogaard2018_lowmass")
     assert np.isclose(low, 0.83 * (8.48 - 8.5) + 2.22 * np.log10(1.5717 / 1.55) - 0.79)
     assert sig_low == 0.47

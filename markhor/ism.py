@@ -85,10 +85,9 @@ Classification (DIAGRAMS; class fractions over the draws)
     mex      log M* vs R3: Juneau et al. 2014                -> SF, Composite, AGN
     blue     R2 vs R3: Lamareille 2010                       -> SF, Seyfert2, LINER
 
-``mex_*`` and ``blue_*`` are the pre-markhor spectrometry/agn_diagnostics.py functions,
-vectorized; ``classify_mex`` / ``classify_blue`` return exactly what its per-point
-classifiers do. Lamareille (2010) defined the blue diagram with equivalent-width ratios;
-here, as in the pre-markhor analysis, it takes (dust-corrected) flux ratios, and only the
+``mex_*`` and ``blue_*`` are vectorized: ``classify_mex`` / ``classify_blue`` classify every
+draw at once. Lamareille (2010) defined the blue diagram with equivalent-width ratios;
+here it takes (dust-corrected) flux ratios, and only the
 SF / AGN and Seyfert 2 / LINER lines are used (not the SF/Sy2 and SF/LINER mixing zones).
 
 A limit axis is classified at its limit and 1 dex beyond it (lower for an upper limit):

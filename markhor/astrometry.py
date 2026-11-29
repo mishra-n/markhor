@@ -1,6 +1,6 @@
 """Astrometric offsets between imaging bands from matched-source centroids.
 
-Port of the pre-markhor astrometry/run_astrometry.py and astrometry_lib.py:
+Method:
 
 1. detect sources on one band (convolved segmentation);
 2. drop sources near the QSO and fainter sources crowding a brighter one;
@@ -16,12 +16,10 @@ grown by ``region_margin_arcsec`` enter: every target lies in the MUSE field, an
 offsets of the wide images vary across them (by up to 0.18" across an ACS
 field), so the offsets are measured where they are used.
 
-Before 2026-10-09 the statistic was the mean after clipping at 3 x std, the centroids could
-wander without limit (onto neighbours, or cut off at the cube's NaN edge) and the S/N and
-saturation were measured at the starting position. In three fields a fifth to a
-third of the sources were such outliers, which the mean and std followed: the MUSE and HST
-offsets were wrong by 0.1-0.45" (found by the HST forward model of the MUSE FSF,
-markhor.fsf).
+The median, the MAD clip and the drift limit matter. When centroids may wander (onto
+neighbours, or onto the cube's NaN edge) and S/N and saturation are measured at the starting
+position, a fifth to a third of the sources can be outliers; a mean after a 3 x std clip
+follows them, and the offsets come out wrong by 0.1-0.45".
 
 Every size is given in arcsec and converted with each image's own WCS pixel scale. The
 sign convention is that of ``corrected_wcs``: subtracting the offset from a band's CRVAL
@@ -38,17 +36,17 @@ from astropy.wcs.utils import proj_plane_pixel_scales
 
 from markhor.imaging import corrected_wcs  # noqa: F401  (also importable from here)
 
-# Detection-kernel FWHM in detect-band pixels (run_astrometry.py:68, HST_FWHM). Like
+# Detection-kernel FWHM in detect-band pixels. Like
 # astrometry.detect_npix it is a property of the detection image's sampling.
 DETECT_FWHM_PIX = 2.5
-# Radius of the S/N and saturation apertures: the legacy 5 pixels (run_astrometry.py:69,
-# astrometry_lib.py:488) on the 0.03" detection image. Not a config key yet.
+# Radius of the S/N and saturation apertures: 5 pixels on the 0.03" detection image. Not a
+# config key yet.
 APERTURE_ARCSEC = 0.15
 # A flat-topped core -- more than PILEUP_NPIX aperture pixels within 1% of the local
-# peak -- also marks a source saturated (astrometry_lib.py:249-258).
+# peak -- also marks a source saturated.
 PILEUP_FRAC = 0.99
 PILEUP_NPIX = 5
-# Global background clip for detection and S/N (astrometry_lib.py:148, 352).
+# Global background clip for detection and S/N.
 BKG_CLIP_SIGMA = 3.0
 # Sigma clip of the per-source offsets (in units of 1.4826 MAD).
 OFFSET_CLIP_SIGMA = 3.0
@@ -76,8 +74,7 @@ def muse_whitelight(cube_path, valid=None, chunk=200):
     """(image, celestial WCS) summed over wavelength from the first 3-D HDU.
 
     The cube is memory-mapped and summed ``chunk`` planes at a time. NaN pixels are skipped,
-    and spaxels with no finite value are NaN, as mpdaf's ``Cube.sum(axis=0)`` masks them
-    (astrometry_lib.py:57-84).
+    and spaxels with no finite value are NaN, as mpdaf's ``Cube.sum(axis=0)`` masks them.
 
     ``valid`` is an optional boolean (ny, nx) spaxel map (``markhor.extract.valid_spaxels``);
     spaxels outside it are NaN. Off the exposure footprint some cubes have finite DATA
@@ -110,7 +107,7 @@ def muse_whitelight(cube_path, valid=None, chunk=200):
 
 
 def background_stats(data, sigma=BKG_CLIP_SIGMA):
-    """Sigma-clipped (median, std) of the whole image (astrometry_lib.py:340-353)."""
+    """Sigma-clipped (median, std) of the whole image."""
     _, median, std = sigma_clipped_stats(data, sigma=sigma)
     return float(median), float(std)
 
@@ -140,7 +137,7 @@ def in_region(ra, dec, mask, wcs, margin_arcsec):
 
 
 def detect_sources(data, nsigma, npix, fwhm_pix=DETECT_FWHM_PIX, bkg=None):
-    """Segmentation detection on the kernel-convolved image (astrometry_lib.py:127-187).
+    """Segmentation detection on the kernel-convolved image.
 
     Returns ``{"x", "y", "flux"}`` arrays (0-based pixels; segment centroids and fluxes
     measured on the unconvolved, median-subtracted image). ``bkg`` is an optional
@@ -167,8 +164,7 @@ def detect_sources(data, nsigma, npix, fwhm_pix=DETECT_FWHM_PIX, bkg=None):
 def isolated(x, y, flux, min_sep_pix, keep=None):
     """Brightest-first isolation: drop every fainter source within ``min_sep_pix`` of a kept one.
 
-    Sources already excluded by ``keep`` neither survive nor remove neighbours
-    (run_astrometry.py:224-241).
+    Sources already excluded by ``keep`` neither survive nor remove neighbours.
     """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
@@ -189,7 +185,7 @@ def isolated(x, y, flux, min_sep_pix, keep=None):
 # ---------------------------------------------------------------------------
 
 def _aperture(data, x0, y0, r_pix):
-    """Pixels within ``r_pix`` of (x0, y0) (astrometry_lib.py:316-337)."""
+    """Pixels within ``r_pix`` of (x0, y0)."""
     ny, nx = data.shape
     r_int = int(np.ceil(r_pix)) + 1
     xi, yi = int(x0), int(y0)
@@ -203,7 +199,7 @@ def _aperture(data, x0, y0, r_pix):
 
 
 def aperture_snr(data, x, y, r_pix, bkg_median, bkg_std):
-    """S/N in a circular aperture against the global background (astrometry_lib.py:356-390)."""
+    """S/N in a circular aperture against the global background."""
     out = np.full(len(x), np.nan)
     if not bkg_std > 0:
         return out
@@ -221,8 +217,8 @@ def aperture_snr(data, x, y, r_pix, bkg_median, bkg_std):
 def saturated(data, x, y, r_pix, image_max, frac):
     """True where the aperture peak exceeds ``frac`` x the image maximum or the core is flat.
 
-    astrometry_lib.py:194-272 flagged a peak at 0.999 of the image maximum; the fraction is
-    now ``astrometry.saturation_frac``. No finite pixel counts as saturated, as before.
+    The fraction is ``astrometry.saturation_frac``. An aperture with no finite pixel, or a
+    non-finite position, counts as saturated.
     """
     out = np.ones(len(x), dtype=bool)
     for i, (x0, y0) in enumerate(zip(x, y)):
@@ -239,13 +235,13 @@ def saturated(data, x, y, r_pix, image_max, frac):
 
 
 def centroid_com(data, x, y, half, iterations=1):
-    """Centre of mass in a (2 half + 1)^2 box around each position (astrometry_lib.py:553-610).
+    """Centre of mass in a (2 half + 1)^2 box around each position.
 
     The box is median-subtracted and clipped at zero, NaNs count as zero. It is centred on
-    the nearest pixel: the legacy ``int()`` truncation offsets it by half a pixel on
-    average, which biases the centroid of a box only a few pixels wide.
+    the nearest pixel: ``int()`` truncation would offset it by half a pixel on average,
+    which biases the centroid of a box only a few pixels wide.
 
-    One pass (the legacy) is pulled toward the starting position by the clipped noise and
+    A single pass is pulled toward the starting position by the clipped noise and
     the box edges; ``iterations > 1`` recentres the box on the previous centroid.
     """
     xc, yc = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
@@ -279,8 +275,7 @@ def _com_pass(data, x, y, half):
 
 
 def sky_offsets(ra, dec, ra_ref, dec_ref):
-    """(dRA cos dec_ref, dDec) in arcsec of (ra, dec) relative to (ra_ref, dec_ref)
-    (astrometry_lib.py:651-692; arcsec, not the x1000-mas slip of run_astrometry.py:731)."""
+    """(dRA cos dec_ref, dDec) in arcsec of (ra, dec) relative to (ra_ref, dec_ref)."""
     dra = ((np.asarray(ra) - np.asarray(ra_ref) + 180.0) % 360.0 - 180.0) * 3600.0
     dra = dra * np.cos(np.deg2rad(np.asarray(dec_ref)))
     ddec = (np.asarray(dec) - np.asarray(dec_ref)) * 3600.0

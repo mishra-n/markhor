@@ -1,15 +1,14 @@
 """Multiband postage stamps on one reference grid: the summary figure's top row.
 
-Port of the pre-markhor photometry/photometry_plotting.py: draw_multiband_cutouts, as the
-paper figure called it (reference-WCS mode, astrometric correction on, no segmentation
-overlay). Differences from the pre-markhor code:
+Every stamp is drawn on the reference band's grid, with the astrometric correction applied
+and no segmentation overlay:
 
 * images, labels, the reference band and every size come from the target config;
-* the per-band WCS correction comes from astrometry/offsets.json (markhor.imaging.
-  corrected_wcs, the same CRVAL shift as get_corrected_wcs) and is also applied to the
-  reference band, which is a no-op when the reference is the astrometric reference;
-* the physical scale bar length is ``figure.scalebar_kpc`` (was a literal 20 kpc);
-* a band that does not cover the target gets an empty, titled stamp instead of an error;
+* the per-band WCS correction comes from astrometry/offsets.json (a CRVAL shift,
+  markhor.imaging.corrected_wcs) and is also applied to the reference band, which is a no-op
+  when the reference is the astrometric reference;
+* the physical scale bar length is ``figure.scalebar_kpc``;
+* a band that does not cover the target gets an empty, titled stamp;
 * the stamp titles are short, filter then instrument ('$g$ HSC', 'F814W';
   markhor.plots.style.short_title), so ten of them fit.
 """
@@ -54,7 +53,7 @@ def load_stamps(cfg, offsets=None, keys=None):
     """Stamps for ``keys`` (default ``cfg.stamp_order``), WCS corrected by ``offsets``.
 
     ``offsets`` is ``markhor.imaging.load_offsets(astrometry/offsets.json)``; a band it
-    does not list is left uncorrected, as get_corrected_wcs did for unknown bands.
+    does not list is left uncorrected.
     """
     keys = cfg.stamp_order if keys is None else list(keys)
     out = []
@@ -119,8 +118,7 @@ def draw_multiband_cutouts(fig, cells, stamps, center, z, cosmo, ref_wcs, *,
         ax = fig.add_subplot(cells[idx - 1], projection=ref_wcs)
         try:
             # Cut 1.5x the view so the reprojected image still fills the window after
-            # any rotation or shift between the band and the reference grid
-            # (photometry_plotting.py:149).
+            # any rotation or shift between the band and the reference grid.
             cutout = Cutout2D(stamp.data, position=center,
                               size=(1.5 * size_arcsec * u.arcsec, 1.5 * size_arcsec * u.arcsec),
                               wcs=stamp.wcs, mode="partial", fill_value=np.nan)
@@ -155,7 +153,7 @@ def _add_scalebars(ax, as_per_kpc, arcsec_per_pix, scalebar_kpc, arcsec_bar, fon
     # Bar/label gap in points. The default (2) lets the double-prime of the arcsec label
     # touch its bar. The kpc label's text box carries ~1.4 pt more headroom above its
     # glyphs than the arcsec one, so the arcsec bar needs a slightly larger sep to
-    # render an equal *visible* gap (photometry_plotting.py:214-220).
+    # render an equal *visible* gap.
     label_sep = 5
     arcsec_label_sep = label_sep + 1.4
     if scalebar_kpc:

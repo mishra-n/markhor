@@ -1,7 +1,6 @@
 """Emission-line model: linear continuum per window plus LSF-convolved Gaussians.
 
-Port of the pre-markhor spectrometry/fitting.py EmissionLineFitter model and
-spectrometry/models.py convolve_model_per_window. The parameterisation is described by a
+The parameterisation is described by a
 JSON-able *spec* (stored as ``model_json`` in linefit/chain.npz), so the model can be
 rebuilt without the fitter::
 
@@ -26,7 +25,7 @@ Line profile (spec ``profile``):
                       integrated over each pixel (edges at the midpoints between wavelengths)
                       and divided by the pixel width. Conserves the line flux for any width
                       and sub-pixel position.
-    (absent)          the legacy profile of older chains: the intrinsic
+    (absent)          point-sampled (chains without ``profile``): the intrinsic
                       Gaussian sampled at pixel centres, then convolved numerically with the
                       LSF (convolve_per_window). Its flux depends on the line's position in
                       the pixel once sigma_int is below about half a pixel (sigma_v < 30-40
@@ -41,7 +40,7 @@ from scipy.special import ndtr
 
 from markhor import lines as L
 
-# convolve_model_per_window settings (fitting.py:366, models.py:31)
+# per-window LSF convolution settings
 LSF_HALF_WIDTH = 20.0
 LSF_PADDING = 4.0
 GAUSS_NSIGMA = 5.0
@@ -53,8 +52,8 @@ def build_spec(fit_lines, z, medium, lsf, continuum_half_width, tie_widths, sigm
                dz_bound, flux_scale, profile=PROFILE):
     """Parameterisation for the lines ``fit_lines`` (ordered by wavelength here).
 
-    ``flux_scale`` (the spectrum's maximum |flux|) sets the continuum and flux bounds as
-    in fitting.py:113-120,188: continuum within +-10 flux_scale, line fluxes in
+    ``flux_scale`` (the spectrum's maximum |flux|) sets the continuum and flux bounds:
+    continuum within +-10 flux_scale, line fluxes in
     (0, 1000 flux_scale).
     """
     fit_lines = sorted(fit_lines, key=L.rest_wavelength)
@@ -98,7 +97,7 @@ def build_spec(fit_lines, z, medium, lsf, continuum_half_width, tie_widths, sigm
             for n in ls:
                 sigma_of[n] = "sigma_v_" + g
 
-    # doublet ties (fitting.py:189-205, with the markhor.lines ratios)
+    # doublet ties (markhor.lines ratios)
     tied, ratio_of = OrderedDict(), OrderedDict()
     for strong, weak, ratio in L.FIXED_DOUBLETS:
         if strong in nominal and weak in nominal:
@@ -232,7 +231,7 @@ class LineModel(object):
         return out
 
     def lines_only(self, theta, wave):
-        """LSF-convolved emission lines on an ascending ``wave`` (fitting.py:256-375)."""
+        """LSF-convolved emission lines on an ascending ``wave``."""
         wave = np.asarray(wave, dtype=float)
         theta = np.asarray(theta, dtype=float)
         flux = theta[self._flux_idx] * self._flux_fac
@@ -303,7 +302,7 @@ def convolve_per_window(wave, model, centres, half_width=LSF_HALF_WIDTH, padding
                         lsf="muse_udf"):
     """Convolve ``model`` (on an ascending ``wave``) with the LSF around each centre.
 
-    Port of models.py convolve_model_per_window / convolve_with_lsf: a Gaussian kernel of
+    A Gaussian kernel of
     sigma lsf_sigma(centre) in pixels of the local grid (median step), 4-sigma wide, with
     'reflect' boundaries on the window padded by ``padding``; overlapping windows are
     averaged and pixels outside every window are left unconvolved.
@@ -367,8 +366,8 @@ def evaluate(chain, wave, theta=None):
     wave : array
         Wavelengths [A] in the fitted spectrum's medium (``chain["medium"]``), ascending.
         With the pixel-integrated profile any sampling gives each pixel's mean flux density
-        (a finer grid draws the continuous profile). The legacy profile (chains without
-        ``profile``) applies the LSF numerically on this grid: uniform spacing only, and
+        (a finer grid draws the continuous profile). The point-sampled profile (chains
+        without ``profile``) applies the LSF numerically on this grid: uniform spacing only, and
         not flux-conserving for narrow lines.
     theta : None, (n_par,) or (m, n_par)
         Parameter vector(s) in the order of ``chain["labels"]``. None: the per-parameter

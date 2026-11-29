@@ -37,9 +37,10 @@ There are two ways to give the data:
 
 A galaxy with photometry only also works; the line stages are then skipped.
 
-Results come with their limits. A weak line gives an upper limit, not a value; a metallicity index
-with a missing line is marked as a limit; and `markhor.priorcheck` tells you which fitted
-parameters were set by the data and which by their prior. See [docs/priors.md](docs/priors.md).
+Results are reported with their limits: a weak line gives an upper limit rather than a value, a
+metallicity index with a missing line is marked as a limit, and `markhor.priorcheck` identifies
+which fitted parameters are set by the data and which by their priors. See
+[docs/priors.md](docs/priors.md).
 
 ## Installation
 
@@ -104,20 +105,20 @@ demo runs exist (the cube route takes about half an hour, once):
 
 ## Using it with Claude or other agents
 
-The repository carries files that help an AI coding agent use markhor well:
-[AGENTS.md](AGENTS.md) (repository map, commands and the conventions an agent must follow;
-[CLAUDE.md](CLAUDE.md) imports it for Claude Code) and three skills in [skills/](skills/),
-`markhor-run` (setting up a target, running and resuming stages), `markhor-products` (reading and
-reporting the results) and `markhor-debug` (a run that failed or looks wrong). To make the skills
-available in every Claude Code session, copy or symlink them into your skills directory:
+The repository includes files for AI coding agents: [AGENTS.md](AGENTS.md) (repository map,
+commands and the conventions an agent must follow; [CLAUDE.md](CLAUDE.md) imports it for Claude
+Code) and three skills in [skills/](skills/): `markhor-run` (setting up a target, running and
+resuming stages), `markhor-products` (reading and reporting the results) and `markhor-debug` (a
+run that failed or looks wrong). To make the skills available in every Claude Code session, copy
+or symlink them into your skills directory:
 
 ```bash
 mkdir -p ~/.claude/skills
 ln -s "$PWD/skills/markhor-run" "$PWD/skills/markhor-products" "$PWD/skills/markhor-debug" ~/.claude/skills/
 ```
 
-Everything in markhor works the same without an agent: the documentation, the tutorials and
-the command line are complete on their own.
+None of these files is needed to use markhor: the documentation, tutorials and command line are
+self-contained.
 
 ## Citation
 
@@ -127,8 +128,8 @@ If you use markhor, please cite Mishra et al. (2026, in prep.):
 
 Citation metadata is in [CITATION.cff](CITATION.cff).
 
-markhor builds on bagpipes (Carnall et al. 2018), emcee (Foreman-Mackey et al. 2013) and astropy;
-please cite them too.
+Please also cite the packages markhor builds on: bagpipes (Carnall et al. 2018), emcee
+(Foreman-Mackey et al. 2013) and astropy (Astropy Collaboration 2013, 2018, 2022).
 
 ## Related
 
@@ -136,6 +137,3 @@ please cite them too.
 galaxies around those sightlines.
 
 ## License
-
-No license has been chosen yet, so all rights are reserved for now. Contact the author if you want
-to use or adapt the code.

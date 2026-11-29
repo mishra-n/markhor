@@ -18,8 +18,8 @@ to f_lambda at each band's pivot wavelength ('ergscma'):
 For positive fluxes the two give the same f_lambda to rounding. A fit_settings.json
 without ``photometry_mode`` predates it and is read as mag.
 
-Spectrum: spectrum/spectrum_1d.fits, processed in the pre-markhor order
-(``*_testBagpipes.py:260-290``) so that ``wave_range`` is in vacuum:
+Spectrum: spectrum/spectrum_1d.fits, processed in this order, so that ``wave_range`` is in
+vacuum:
 
     cube medium -> vacuum, ERR x err_scale, wave_range cut, emission-line mask,
     sky-line mask, AO-notch mask, drop non-finite / zero-flux / non-positive-error pixels,
@@ -275,7 +275,7 @@ def _is_number(v):
 
 
 def calib_instructions(calib_cfg):
-    """bagpipes' polynomial_bayesian calibration block (``*_testBagpipes.py:357-368``)."""
+    """bagpipes' polynomial_bayesian calibration block."""
     c = {"type": "polynomial_bayesian"}
     for n in range(int(calib_cfg["order"]) + 1):
         pre = "c0" if n == 0 else "cn"
@@ -375,7 +375,7 @@ def read_photometry_csv(path, bands, columns=PHOT_COLUMNS):
 
 
 def validate_photometry(photometry, filt_list, allow_nonpositive=False, names=None):
-    """The pre-markhor sanity checks (``*_testBagpipes.py:59-73``).
+    """Sanity checks on the photometry before a fit.
 
     Finite values and positive errors always; a positive flux unless ``allow_nonpositive``
     (flux mode), where bands below S/N LOW_SNR_WARN are reported with a warning instead.

@@ -25,10 +25,10 @@ calib_samples.npz: coefs (n, order + 1) from calib:0, calib:1, ...; domain = fit
 spec_domain (bagpipes' frame); medium "vacuum"; frame and z (fits with model_frame);
 chain_index (see markhor.sed.calib).
 
-sed_panel.npz: the port of bagpipes_plot_helpers.compute_sed_panel_data. Every array is
+sed_panel.npz: the arrays the summary figure's SED panel draws. Every array is
 in calibrated space (photometry as the anchor), f_lambda in erg/s/cm2/A, observed frame,
 vacuum Angstrom: wavelengths bagpipes returns (its spectrum, its redshifted model grid) are
-moved back from its air frame with markhor.sed.fit.from_model. Same keys as the pre-markhor derived/sed_panel_data.npz:
+moved back from its air frame with markhor.sed.fit.from_model. Keys:
   model_wave, model_flux     best-fit model on a fixed grid (3800-25000 A, 30000 points,
                              widened to cover every filter)
   band_wave, band_p16, band_p84
@@ -68,7 +68,7 @@ try:  # numpy >= 2 renamed trapz
 except AttributeError:  # pragma: no cover
     _trapz = np.trapz
 
-# Observed-frame grid of the best-fit model (bagpipes_plot_helpers.py:277).
+# Observed-frame grid of the best-fit model.
 MODEL_GRID = (3800.0, 25000.0, 30000)
 
 
@@ -117,9 +117,8 @@ def mean_sfr(sfh, ages, age_widths, timescale_yr):
 def bolometric_luminosity(spectrum_full, wave_rest, lum_flux, z):
     """L_bol [erg/s] per sample from bagpipes' spectrum_full.
 
-    model_galaxy.py:475-492 turns a rest-frame L_lambda into the observed flux as
-    L_lambda / (4 pi d_L^2 (1 + z)) (lum_flux = 4 pi d_L^2), so the inversion is exact
-    (compute_bagpipes_luminosity.py:236-253).
+    bagpipes (model_galaxy.py:475-492) turns a rest-frame L_lambda into the observed flux as
+    L_lambda / (4 pi d_L^2 (1 + z)) (lum_flux = 4 pi d_L^2), so the inversion is exact.
     """
     if not lum_flux > 1.0:
         raise ValueError("lum_flux={} (bagpipes sets 1 at z=0, where spectrum_full is already "
@@ -208,7 +207,7 @@ def percentiles(values):
 
 
 def best_index(arrays):
-    """Index of the best-fit sample: min chisq_phot (bagpipes_plot_helpers.py:169-177)."""
+    """Index of the best-fit sample: min chisq_phot."""
     return int(np.nanargmin(arrays["chisq_phot"]))
 
 
@@ -258,7 +257,7 @@ def calib_check(fit, coefs, domain):
 
 
 # ---------------------------------------------------------------------------
-# SED panel (port of bagpipes_plot_helpers.compute_sed_panel_data)
+# SED panel data
 # ---------------------------------------------------------------------------
 
 def model_grid(filter_curves):
@@ -272,7 +271,7 @@ def model_grid(filter_curves):
 
 
 def read_curve(path):
-    """(wavelength, throughput) as the pre-markhor code read it (np.loadtxt, unsorted)."""
+    """(wavelength, throughput) of a filter curve file (np.loadtxt, unsorted)."""
     data = np.loadtxt(str(path))
     return data[:, 0], data[:, 1]
 
@@ -280,9 +279,7 @@ def read_curve(path):
 def band_flambda(wave, flux, curve, pivot):
     """Photon-weighted f_lambda of a spectrum through a filter, at ``pivot``.
 
-    Port of model_flux_through_filter (bagpipes_plot_helpers.py:41-47) and
-    compute_synthetic_mag (spectrometry/utils.py:263-329): the filter is cut to the
-    spectrum's range, <f_lambda> = int f T lam / int T lam converted to f_nu with the cut
+    The filter is cut to the spectrum's range, <f_lambda> = int f T lam / int T lam converted to f_nu with the cut
     filter's pivot, and back to f_lambda with ``pivot``. nan if <f_nu> <= 0.
     """
     fw, ft = curve
@@ -303,7 +300,7 @@ def band_flambda(wave, flux, curve, pivot):
 
 def bin_spectrum(wave, flux, err, bin_width):
     """Inverse-variance mean in fixed-width bins starting at the first pixel, at the nominal
-    bin centres (bagpipes_plot_helpers.py:50-90). Empty bins are nan."""
+    bin centres. Empty bins are nan."""
     if bin_width is None or bin_width <= 0:
         return wave, flux, err
     bins = np.arange(wave.min(), wave.max() + bin_width, bin_width)
@@ -373,7 +370,7 @@ def sed_panel_data(fit, best_params, calib_best, spectrum_full, bin_width, setti
     out = OrderedDict()
 
     # Best-fit model on a fixed grid: the best sample's fitted parameters merged into the
-    # model components (bagpipes_plot_helpers.py:213-281).
+    # model components.
     fm = post.fitted_model
     fm._update_model_components(np.asarray(best_params, dtype=float))
     model = bagpipes.model_galaxy(copy.deepcopy(fm.model_components),

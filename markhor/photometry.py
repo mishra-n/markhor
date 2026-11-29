@@ -1,6 +1,6 @@
 """Segmentation-map photometry and its corrections.
 
-* ``segment_photometry``: port of the pre-markhor photometry/run_multiband_photometry_v4.py.
+* ``segment_photometry``: the flux in the target's segment, band by band.
   The target's SExtractor segment is reprojected (nearest pixel) onto a cutout of each
   band; the background is the sigma-clipped median of the segmentation-background
   (seg == 0) pixels of the cutout and the flux error is its scatter times sqrt(npix).
@@ -8,7 +8,7 @@
   calibration ``ab_mag`` uses, so that a band with flux <= 0 (no magnitude) still has a
   flux +- error.
 * ``galactic_extinction``: A_lambda per band from the config or a survey catalogue.
-* ``emission_line_correction``: port of photometry/emission_line_correct_photometry.py.
+* ``emission_line_correction``: the emission-line contribution to each band, removed.
 """
 
 import math
@@ -452,9 +452,9 @@ def emission_line_correction(filt, wave_obs, ew_obs, ew_err=None, norm="photon")
 
     photon  ratio = sum(EW lam T(lam)) / int T lam dlam -- exact for a continuum flat in
             f_lambda across the band, for any throughput normalisation.
-    legacy  ratio = sum(EW T(lam)) / (int T / max T), emission_line_correct_photometry.py:
-            51-83. Right only for a peak-normalised curve; too small by a factor max T
-            otherwise (0.44 for the ACS F814W total throughput).
+    legacy  ratio = sum(EW T(lam)) / (int T / max T), kept for comparison. Right only for a
+            peak-normalised curve; too small by a factor max T otherwise (0.44 for the ACS
+            F814W total throughput).
 
     ``ew_obs`` are observed-frame EWs; ``ew_err`` (symmetrised) propagates linearly.
     """

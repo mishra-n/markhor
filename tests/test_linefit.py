@@ -95,7 +95,7 @@ def test_line_centres_use_vacuum_rest_and_medium():
 
 
 # ---------------------------------------------------------------------------
-# the model against the pre-markhor implementation
+# the model against an independent point-sample-and-convolve implementation
 # ---------------------------------------------------------------------------
 
 def legacy_lines(wave, fluxes, sigma_v, centres, lsf_sigma):
@@ -133,7 +133,7 @@ def test_lines_match_legacy_implementation(step):
     t = theta_for(m, sigma=45.0, flux={"Hbeta": 2.5e-17, "OIII_5008": 1e-16}, dz=-2e-4)
     wave = np.arange(6000.0, 6700.0, step)
     fluxes = m.line_fluxes(t)
-    centres = [L.rest_wavelength(n) * (1 + Z - 2e-4) for n in m.lines]    # legacy placement
+    centres = [L.rest_wavelength(n) * (1 + Z - 2e-4) for n in m.lines]    # reference placement
     ref = legacy_lines(wave, fluxes, 45.0, centres, L.lsf_sigma)
     np.testing.assert_allclose(m.lines_only(t, wave), ref, rtol=1e-9, atol=1e-12 * ref.max())
 
@@ -176,7 +176,7 @@ def test_pixel_integrated_profile_on_finer_grids_and_against_legacy():
         coarse = np.sum(pixel_integrated_lines(wave, [1.0], [sv], [6250.4]) * 1.25)
         finer = np.sum(pixel_integrated_lines(fine, [1.0], [sv], [6250.4]) * 0.125)
         assert coarse == pytest.approx(finer, rel=1e-6) == pytest.approx(1.0, rel=1e-6)
-    # broad lines: same profile as the legacy point-sample + convolution
+    # broad lines: same profile as the point-sample + convolution reference
     new = LineModel(spec_for(["Hbeta", "OIII_5008"], medium="vacuum"))
     old = LineModel(spec_for(["Hbeta", "OIII_5008"], medium="vacuum", profile=None))
     t = theta_for(new, sigma=60.0, flux={"Hbeta": 2e-17, "OIII_5008": 6e-17})
@@ -190,7 +190,7 @@ def test_pixel_integrated_profile_on_finer_grids_and_against_legacy():
 
 
 def test_narrow_line_flux_recovered_at_half_pixel_offset():
-    # a 15 km/s line half-way between two pixels: the legacy profile misreads its flux, the
+    # a 15 km/s line half-way between two pixels: the point-sampled profile misreads its flux, the
     # pixel-integrated one does not
     spec = spec_for(["Hbeta"], medium="vacuum")
     new = LineModel(spec)

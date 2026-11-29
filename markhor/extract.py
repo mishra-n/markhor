@@ -1,10 +1,7 @@
 """MUSE spectrum extraction with local background subtraction and empirical errors.
 
 One implementation for both apertures: the SExtractor segment reprojected onto the MUSE
-grid (``segmap``) or a circle (``circle``). Ported from the pre-markhor
-spectrometry/contamination.py:96-182 (segment sum, clean-annulus background, error budget),
-main.py:107-127 (cube units -> cgs) and spectrometry/utils.py extract_muse_spectrum
-(circular aperture).
+grid (``segmap``) or a circle (``circle``).
 
 The cube is read in wavelength chunks, and only the rows the masks touch, so a
 several-GB cube costs a few hundred MB of memory.
@@ -14,7 +11,7 @@ Background region (``spectrum.background``):
             target outside every segment (the galaxy's included) grown by a gap of about the
             MUSE PSF, and outside continuum sources the segmentation map lacks
             (``background_mask``). Its mean per wavelength is the background.
-    ring    the legacy annulus: seg == 0 spaxels between annulus_kpc radii. Its inner
+    ring    an annulus: seg == 0 spaxels between annulus_kpc radii. Its inner
             radius (1 kpc) is below one spaxel, so it starts at the segment edge.
 
 Errors (``spectrum.errors``; FLUX = sum_gal DATA - n_gal mean_bg):
@@ -26,8 +23,8 @@ Errors (``spectrum.errors``; FLUX = sum_gal DATA - n_gal mean_bg):
                 noise and non-Gaussian tails.
     propagated  sqrt(sum_gal STAT + n_gal^2 sigma_bg^2 / n_bg), the variance of the
                 difference of the galaxy sum and the scaled background mean.
-    legacy      sqrt(sum_gal STAT + n_gal sigma_bg^2), an older formula, off by
-                n_bg / n_gal in its background term.
+    legacy      sqrt(sum_gal STAT + n_gal sigma_bg^2), kept for comparison; its
+                background term is off by n_bg / n_gal.
 
 Spaxel validity (``valid_spaxels``, config ``muse.valid_spaxels``): off the exposure
 footprint some cubes carry finite, non-zero DATA (a near-constant residual) with
@@ -73,7 +70,7 @@ def unit_scale(unit_str, target=FLAM):
     """Factor converting a FITS BUNIT string to ``target``.
 
     The numeric prefix (MUSE: ``10**-20``) is kept apart from the physical conversion so
-    that a MUSE unit converts by exactly 1e-20, as the pre-markhor main.py parse did.
+    that a MUSE unit converts by exactly 1e-20.
     """
     text = str(unit_str).strip()
     squared = re.match(r"^\((.*)\)\s*\*\*\s*2$", text)     # a STAT unit written as '(10**(-20)*erg/...)**2'
@@ -171,7 +168,7 @@ def read_block(dsec, info, k0, k1, y0=0, y1=None, x0=0, x1=None):
 
 
 def pixel_scale_arcsec(wcs):
-    """Mean pixel scale (legacy: proj_plane_pixel_scales(wcs).mean())."""
+    """Mean pixel scale in arcsec: proj_plane_pixel_scales(wcs).mean()."""
     return float(proj_plane_pixel_scales(wcs).mean() * 3600.0)
 
 
@@ -378,7 +375,7 @@ def background_mask(exclude, cx, cy, pix_arcsec, radius_arcsec, valid=None, min_
 
 
 def annulus_mask(shape, cx, cy, pix_arcsec, inner_arcsec, outer_arcsec):
-    """inner < r <= outer around the (fractional) pixel centre (contamination.py:142-143)."""
+    """inner < r <= outer around the (fractional) pixel centre."""
     ny, nx = shape
     yy, xx = np.mgrid[0:ny, 0:nx]
     r = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) * pix_arcsec
@@ -415,7 +412,7 @@ def extract_spectrum(info, galaxy_mask, clean_mask, subtract=True, extra_rows=()
                      chunk_mb=128.0, log=None, errors="legacy"):
     """Sum the galaxy spaxels and subtract the mean of the background spaxels (``clean_mask``).
 
-    Port of contamination.py:130-186. Per wavelength, with n = number of galaxy spaxels and
+    Per wavelength, with n = number of galaxy spaxels and
     m = number of background spaxels:
 
         FLUX     = sum_gal DATA - n * mean_bg             (if subtracted)
@@ -426,7 +423,7 @@ def extract_spectrum(info, galaxy_mask, clean_mask, subtract=True, extra_rows=()
                     ERR_BG = n * std_bg / sqrt(m), ERR = sqrt(ERR_MUSE^2 + ERR_BG^2)
         (std: nanstd, ddof=1)
 
-    Non-finite galaxy spaxels propagate (as in the legacy sum); non-finite annulus spaxels
+    Non-finite galaxy spaxels propagate into the sum; non-finite annulus spaxels
     are ignored. Without subtraction (or without clean annulus spaxels) FLUX is the plain
     sum, ERR = ERR_MUSE and ERR_BG = BKG = 0. All outputs are cgs.
 
